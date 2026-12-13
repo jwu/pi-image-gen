@@ -1,13 +1,17 @@
 /**
  * 冒烟验证：用 pi **真实的扩展加载器**加载本插件，确认模块能被 jiti 解析、`image_gen` 注册成功。
  *
- * 不调用模型、不发起网络请求、不接触凭据，因此可以随时跑。
+ * 用临时目录与模拟模型验证发现、登录和退出，不发送网络请求。
  *
  * 说明：`loadExtensions` 没有从 pi 的包入口导出，这里按文件路径动态 import —— 属于开发期验证，
  * pi 升级时若内部布局变化，这个脚本可能需要跟着调。
  *
  * 用法：bun run scripts/smoke.ts
  */
+import assert from "node:assert/strict"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createEventBus, createExtensionRuntime } from "@earendil-works/pi-coding-agent"
 
@@ -25,13 +29,25 @@ const { loadExtensions } = (await import(loaderPath)) as {
   ) => Promise<{
     extensions: Array<{
       path: string
-      tools: Map<string, { definition: { name: string } }>
-      commands: Map<string, unknown>
+      tools: Map<string, { definition: {
+        description: string
+        execute: (id: string, params: unknown, signal: undefined, update: undefined, ctx: unknown) => Promise<{
+          structuredContent: { sizes: string[]; warnings: string[] }
+        }>
+        parameters: { properties: { model: { enum?: string[] } } }
+      } }>
+      handlers: Map<string, Array<(event: unknown, ctx: unknown) => Promise<void>>>
+      commands: Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>
     }>
     errors: Array<{ path: string; error: string }>
     warnings: unknown[]
   }>
 }
+
+const temp = await mkdtemp(join(tmpdir(), "pi-image-gen-smoke-"))
+process.env["PI_IMAGE_GEN_CONFIG_FILE"] = join(temp, "config.json")
+process.env["PI_IMAGE_GEN_AUTH_FILE"] = join(temp, "auth.json")
+delete process.env["OPENAI_API_KEY"]
 
 const result = await loadExtensions(
   [extensionPath],
@@ -69,6 +85,51 @@ if (typeof imageGen?.getArgumentCompletions !== "function") {
   process.exit(1)
 }
 
-console.log(
-  `✓ Loaded; tools: ${toolNames.join(", ")}; commands: /${commandNames.join(", /")}; Tab completion: ok`,
-)
+try {
+  const extension = result.extensions[0]!
+  const ctx = {
+    ui: { notify: () => {} },
+    modelRegistry: {
+      getAvailableOfType: async () => [{ id: "codex/example", input: ["text"], baseUrl: "https://gateway.example.test/v1" }],
+      getProviderAuth: async () => ({ auth: { apiKey: "mock-token" } }),
+    },
+  }
+  const tool = () => extension.tools.get("image_gen")!.definition
+  const models = () => tool().parameters.properties.model.enum
+  for (const handler of extension.handlers.get("session_start") ?? []) {
+    await handler({ type: "session_start", reason: "startup" }, ctx)
+  }
+  assert.deepEqual(models(), ["magpie/codex/example"])
+  assert.match(tool().description, /magpie\/codex\/example .*text only/)
+  const command = extension.commands.get("image-gen")!
+  await command.handler("login openai sk-smoke-test", ctx)
+  assert.deepEqual(models(), ["magpie/codex/example", "openai/gpt-image-2"])
+  await command.handler("default openai", ctx)
+  assert.deepEqual(models(), ["openai/gpt-image-2", "magpie/codex/example"])
+  await command.handler("logout openai", ctx)
+  assert.deepEqual(models(), ["magpie/codex/example"])
+  ctx.modelRegistry.getAvailableOfType = async () => [{
+    id: "codex/gpt-image-2", input: ["text"], baseUrl: "https://gateway.example.test/v1",
+  }]
+  await command.handler("", ctx)
+  assert.match(tool().description, /magpie\/codex\/gpt-image-2 .*resolution=auto\|1k\|2k\|4k/)
+  const originalFetch = globalThis.fetch
+  try {
+    let body: unknown
+    globalThis.fetch = (async (_url, init) => {
+      body = JSON.parse(String(init?.body))
+      return Response.json({ data: [{ b64_json: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }] })
+    }) as typeof fetch
+    const result = await tool().execute("smoke", {
+      prompt: "smoke", model: "magpie/codex/gpt-image-2", size: "16:9", resolution: "4K", returnImage: false,
+    }, undefined, undefined, { ...ctx, cwd: temp })
+    assert.deepEqual(body, { model: "codex/gpt-image-2", prompt: "smoke", n: 1, size: "3840x2160", response_format: "b64_json" })
+    assert.deepEqual(result.structuredContent.sizes, ["1x1"])
+    assert.match(result.structuredContent.warnings[0]!, /3840x2160.*1x1/)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+  console.log("✓ Pi tool loading, Tab completion, model discovery and Magpie generation with mocked HTTP passed.")
+} finally {
+  await rm(temp, { recursive: true, force: true })
+}

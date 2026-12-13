@@ -19,7 +19,6 @@ function workingChannel(delayMs = 0): Channel {
   return {
     id: "openai",
     displayName: "OpenAI",
-    defaultModel: "gpt-image-2",
     loginHint: "set OPENAI_API_KEY",
     capabilities: {
       maxImages: 10,
@@ -29,8 +28,8 @@ function workingChannel(delayMs = 0): Channel {
       supportsModeration: true,
       supportsSize: true,
       supportsBackground: true,
-      supportsAspectRatio: false,
-      supportsResolution: false,
+      aspectRatios: [],
+      resolutions: [],
       supportsWebpReferences: true,
     },
     async isConfigured() {
@@ -95,33 +94,42 @@ async function run(
 
 describe("image_gen schema", () => {
   test("prompt 必填且非空", () => {
-    expect(Value.Check(ImageGenParameters, { prompt: "hi" })).toBe(true)
+    expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "openai/gpt-image-2" })).toBe(true)
     expect(Value.Check(ImageGenParameters, {})).toBe(false)
-    expect(Value.Check(ImageGenParameters, { prompt: "" })).toBe(false)
+    expect(Value.Check(ImageGenParameters, { prompt: "", model: "openai/gpt-image-2" })).toBe(false)
   })
 
-  test("provider 只接受三个通道", () => {
-    for (const provider of ["codex", "grok", "openai"]) {
-      expect(Value.Check(ImageGenParameters, { prompt: "hi", provider })).toBe(true)
+  test("model 必填且不能只有空白", () => {
+    expect(Value.Check(ImageGenParameters, { prompt: "hi" })).toBe(false)
+    expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "" })).toBe(false)
+    expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "  " })).toBe(false)
+  })
+
+  test("model 使用完整路径，拒绝旧的 provider 和裸模型名", () => {
+    for (const model of ["magpie/codex/gpt-image-2", "codex/gpt-image-2", "grok/grok-imagine-image", "openai/gpt-image-2"]) {
+      expect(Value.Check(ImageGenParameters, { prompt: "hi", model })).toBe(true)
     }
-    expect(Value.Check(ImageGenParameters, { prompt: "hi", provider: "midjourney" })).toBe(false)
+    for (const model of ["gpt-image-2", "codex/", "magpie//id", "invalid/id"]) {
+      expect(Value.Check(ImageGenParameters, { prompt: "hi", model })).toBe(false)
+    }
+    expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "codex/gpt-image-2", provider: "magpie" })).toBe(false)
   })
 
   test("moderation 只接受 auto / low", () => {
-    expect(Value.Check(ImageGenParameters, { prompt: "hi", moderation: "low" })).toBe(true)
-    expect(Value.Check(ImageGenParameters, { prompt: "hi", moderation: "auto" })).toBe(true)
-    expect(Value.Check(ImageGenParameters, { prompt: "hi", moderation: "high" })).toBe(false)
+    expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "openai/gpt-image-2", moderation: "low" })).toBe(true)
+    expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "openai/gpt-image-2", moderation: "auto" })).toBe(true)
+    expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "openai/gpt-image-2", moderation: "high" })).toBe(false)
   })
 
   test("n 必须落在 1..10", () => {
-    expect(Value.Check(ImageGenParameters, { prompt: "hi", n: 1 })).toBe(true)
-    expect(Value.Check(ImageGenParameters, { prompt: "hi", n: 10 })).toBe(true)
-    expect(Value.Check(ImageGenParameters, { prompt: "hi", n: 0 })).toBe(false)
-    expect(Value.Check(ImageGenParameters, { prompt: "hi", n: 11 })).toBe(false)
+    expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "openai/gpt-image-2", n: 1 })).toBe(true)
+    expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "openai/gpt-image-2", n: 10 })).toBe(true)
+    expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "openai/gpt-image-2", n: 0 })).toBe(false)
+    expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "openai/gpt-image-2", n: 11 })).toBe(false)
   })
 
   test("拒绝未声明的参数", () => {
-    expect(Value.Check(ImageGenParameters, { prompt: "hi", mask: true })).toBe(false)
+    expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "openai/gpt-image-2", mask: true })).toBe(false)
   })
 })
 
@@ -129,13 +137,13 @@ describe("image_gen execute", () => {
   test("成功时返回文本、路径和内联图片", async () => {
     const { tool } = setup()
     const ctx = await context()
-    const result = await run(tool, { prompt: "a cat" }, ctx)
+    const result = await run(tool, { prompt: "a cat", model: "openai/gpt-image-2" }, ctx)
 
     expect(result.isError).toBeUndefined()
     const text = result.content[0] as { type: string; text: string }
     expect(text.type).toBe("text")
     expect(text.text).toContain("Generated 1 image(s)")
-    expect(text.text).toContain("openai / gpt-image-2")
+    expect(text.text).toContain("openai/gpt-image-2")
 
     const image = result.content[1] as { type: string; mimeType: string; data: string }
     expect(image.type).toBe("image")
@@ -149,14 +157,14 @@ describe("image_gen execute", () => {
   test("returnImage 为 false 时不内联图片", async () => {
     const { tool } = setup()
     const ctx = await context()
-    const result = await run(tool, { prompt: "a cat", returnImage: false }, ctx)
+    const result = await run(tool, { prompt: "a cat", model: "openai/gpt-image-2", returnImage: false }, ctx)
     expect(result.content).toHaveLength(1)
   })
 
   test("只有空白的 prompt 被拒绝", async () => {
     const { tool } = setup()
     const ctx = await context()
-    const result = await run(tool, { prompt: "   " }, ctx)
+    const result = await run(tool, { prompt: "   ", model: "openai/gpt-image-2" }, ctx)
     expect(result.isError).toBe(true)
     expect((result.content[0] as { text: string }).text).toContain("prompt must not be empty")
   })
@@ -170,7 +178,7 @@ describe("image_gen execute", () => {
     }
     const { tool } = setup([failing])
     const ctx = await context()
-    const result = await run(tool, { prompt: "a cat" }, ctx)
+    const result = await run(tool, { prompt: "a cat", model: "openai/gpt-image-2" }, ctx)
 
     expect(result.isError).toBe(true)
     expect((result.content[0] as { text: string }).text).toBe("Image generation failed. Try again shortly.")
@@ -185,12 +193,12 @@ describe("image_gen execute", () => {
     }
     const { tool } = setup([codexLike])
     const ctx = await context()
-    const result = await run(tool, { prompt: "a cat", n: 4 }, ctx)
+    const result = await run(tool, { prompt: "a cat", model: "codex/gpt-image-2", n: 4 }, ctx)
 
     expect(result.isError).toBe(true)
     const text = (result.content[0] as { text: string }).text
-    expect(text).toContain("codex generates at most 1 image(s)")
-    expect(text).toContain("No channel supports this request")
+    expect(text).toContain("codex/gpt-image-2 generates at most 1 image(s)")
+    expect(text).toContain("No available model supports this request")
   })
 })
 
@@ -232,7 +240,7 @@ function successResult(paths: string[], warnings: string[] = ["slow"]): unknown 
     details: {
       paths,
       provider: "openai",
-      model: "gpt-image-2",
+      model: "openai/gpt-image-2",
       imageCount: paths.length,
       upstreamMs: 1234,
       warnings,
@@ -248,7 +256,7 @@ describe("image_gen render", () => {
 
   test("折叠态显示截断后的提示词首行与展开提示", () => {
     const { tool } = setup()
-    const text = renderToolCall(tool, { prompt: longPrompt, provider: "codex" }, false)
+    const text = renderToolCall(tool, { prompt: longPrompt, model: "codex/gpt-image-2" }, false)
 
     expect(text).toContain("image_gen")
     expect(text).toContain("...")
@@ -263,8 +271,7 @@ describe("image_gen render", () => {
       tool,
       {
         prompt: "first line\nsecond line",
-        provider: "grok",
-        model: "grok-2-image",
+        model: "grok/grok-2-image",
         n: 2,
         aspectRatio: "16:9",
         references: ["a.png", "b.png"],
@@ -275,8 +282,7 @@ describe("image_gen render", () => {
 
     expect(text).toContain("first line")
     expect(text).toContain("second line")
-    expect(text).toContain("provider: grok")
-    expect(text).toContain("model: grok-2-image")
+    expect(text).toContain("model: grok/grok-2-image")
     expect(text).toContain("n: 2")
     expect(text).toContain("aspectRatio: 16:9")
     expect(text).toContain("references: a.png, b.png")
@@ -294,7 +300,7 @@ describe("image_gen render", () => {
     const { tool } = setup()
     const text = renderToolResult(tool, successResult(["a.png", "b.png", "c.png", "d.png"]), false)
 
-    expect(text).toContain("4 images with openai / gpt-image-2 in 1.2s")
+    expect(text).toContain("4 images with openai/gpt-image-2 in 1.2s")
     expect(text).toContain("a.png")
     expect(text).toContain("c.png")
     expect(text).not.toContain("d.png")

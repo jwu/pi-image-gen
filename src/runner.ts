@@ -1,11 +1,13 @@
 /**
- * 一次生图请求的编排：读参考图 → 选通道 → 校验能力 → 调用通道 → 落盘。
+ * 一次生图请求的编排：解析完整模型 ID → 读参考图 → 校验能力 → 调用通道 → 落盘。
  *
  * 与 pi 的耦合只在 `tool.ts`，这里只依赖 `ChannelDeps`，因此可以整段用假依赖测试。
  */
+import { getImageDimensions } from "@earendil-works/pi-tui"
 import { chmod, mkdir, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, join, resolve } from "node:path"
-import { assertCapabilities, resolveChannel } from "./channels/capabilities.ts"
+import { assertCapabilities } from "./channels/capabilities.ts"
+import { availableModels, resolveModel } from "./models.ts"
 import type {
   Background,
   Channel,
@@ -32,22 +34,23 @@ const EXTENSIONS: Record<ImageMimeType, string> = {
 
 export interface GenerationRequest {
   prompt: string
-  provider?: ProviderId
-  model?: string
+  model: string
   n?: number
   size?: string
   quality?: Quality
   background?: Background
   moderation?: Moderation
   aspectRatio?: string
-  resolution?: Resolution
+  resolution?: Resolution | Uppercase<Exclude<Resolution, "auto">>
   /** 参考图路径，相对路径按 `cwd` 解析。 */
   references?: string[]
+  reference_images?: string[]
   /** 覆盖输出文件或目录；默认写到 `<cwd>/<config.outputDir>/`。 */
   outputPath?: string
 }
 
 export interface GeneratedImage {
+  size?: string
   path: string
   bytes: Uint8Array
   mimeType: ImageMimeType
@@ -154,7 +157,11 @@ async function persist(
     } catch {
       throw new ImageGenError(`Could not write the image file: ${path}`)
     }
-    result.push({ path, bytes: image.bytes, mimeType: image.mimeType })
+    // 仅读图头，避免为高分辨率图片另建一份完整的 base64 字符串。
+    const header = Buffer.from(image.bytes.subarray(0, 256 * 1024)).toString("base64")
+    const dimensions = getImageDimensions(header, image.mimeType)
+    const size = dimensions?.widthPx && dimensions.heightPx ? `${dimensions.widthPx}x${dimensions.heightPx}` : undefined
+    result.push({ path, size, bytes: image.bytes, mimeType: image.mimeType })
   }
   return result
 }
@@ -174,26 +181,28 @@ export interface RunGenerationOptions {
 
 export async function runGeneration(options: RunGenerationOptions): Promise<GenerationResult> {
   const { request, cwd, config, channels, deps, signal } = options
+  const id = typeof request.model === "string" ? request.model.trim() : ""
+  if (!id) throw new ImageGenError("model is required. Use provider/model, e.g. magpie/codex/gpt-image-2.")
+  if ("provider" in request) throw new ImageGenError("Put the provider in model (provider/model) and remove the separate provider field.")
+  if (!id.includes("/") || id.endsWith("/")) throw new ImageGenError("Use a complete provider/model ID, e.g. magpie/codex/gpt-image-2.")
 
   return withSlot(config.maxConcurrent, async () => {
+    const models = await availableModels(channels, deps, config, signal)
+    if (signal?.aborted) throw new ImageGenError("The request was cancelled.")
+    const model = resolveModel(id, models, channels)
+    const { channel } = model
     const references = []
-    for (const path of request.references ?? []) {
+    if (request.references !== undefined && request.reference_images !== undefined) {
+      throw new ImageGenError("Supply reference images once, in references or reference_images.")
+    }
+    for (const path of request.references ?? request.reference_images ?? []) {
       const resolved = isAbsolute(path) ? path : resolve(cwd, path)
       references.push(await readReferenceImage(resolved, MAX_REFERENCE_IMAGE_BYTES))
     }
 
-    const channel = await resolveChannel({
-      requested: request.provider,
-      channels,
-      deps,
-      ...(config.defaultProvider !== undefined ? { preferred: config.defaultProvider } : {}),
-      ...(config.providerOrder !== undefined ? { order: config.providerOrder } : {}),
-    })
-
-    const model = request.model ?? config.models[channel.id] ?? channel.defaultModel
-    const input: GenerateInput = {
+    const raw: GenerateInput = {
       prompt: request.prompt,
-      model,
+      model: model.modelId,
       n: request.n ?? 1,
       references,
       ...(request.size !== undefined ? { size: request.size } : {}),
@@ -201,10 +210,10 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
       ...(request.background !== undefined ? { background: request.background } : {}),
       ...(request.moderation !== undefined ? { moderation: request.moderation } : {}),
       ...(request.aspectRatio !== undefined ? { aspectRatio: request.aspectRatio } : {}),
-      ...(request.resolution !== undefined ? { resolution: request.resolution } : {}),
+      ...(request.resolution !== undefined ? { resolution: request.resolution.toLowerCase() as Resolution } : {}),
     }
 
-    assertCapabilities(channel, input, channels)
+    const input = assertCapabilities(model, raw, models)
 
     const output = await channel.generate(input, deps, signal)
     const warnings: string[] = []
@@ -222,10 +231,18 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
       },
     )
 
+    const expected = input.size
+    if (expected && expected !== "auto") {
+      for (const [index, image] of persisted.entries()) {
+        if (image.size && image.size !== expected) {
+          warnings.push(`Image ${index + 1} requested at ${expected} was returned at ${image.size}.`)
+        }
+      }
+    }
     return {
       images: persisted,
       provider: channel.id,
-      model: output.model,
+      model: model.id,
       upstreamMs: output.upstreamMs,
       warnings,
       ...(output.usage !== undefined ? { usage: output.usage } : {}),

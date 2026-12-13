@@ -7,7 +7,6 @@
  * 与 ai-canvas 的一处有意差异：WebP 参考图在这里**直接拒绝**而不是先转 PNG。转码需要引入
  * 图像解码器，而 coding agent 的参考图基本都是 PNG/JPEG；拒绝比静默失败好，报错里会写明原因。
  */
-import { ImageGenError } from "../util/errors.ts"
 import { toDataUrl } from "../util/image.ts"
 import { MAX_UPSTREAM_RESPONSE_BYTES } from "../util/limits.ts"
 import { sendAndParse } from "./request.ts"
@@ -15,7 +14,6 @@ import { parseImageResponse, parseUsage } from "./response.ts"
 import type { Channel, ChannelDeps, GenerateOutput, Quality, Resolution } from "./types.ts"
 
 export const GROK_PROVIDER_ID = "grok"
-export const GROK_DEFAULT_MODEL = "grok-imagine-image-2.0"
 export const GROK_BASE_URL = "https://api.x.ai/v1"
 
 export const GROK_QUALITIES: readonly Quality[] = ["auto", "low", "medium"]
@@ -73,7 +71,6 @@ export function buildGrokBody(
 export const grokChannel: Channel = {
   id: GROK_PROVIDER_ID,
   displayName: "Grok (x.ai)",
-  defaultModel: GROK_DEFAULT_MODEL,
   loginHint: "run /image-gen login grok",
   capabilities: {
     maxImages: 10,
@@ -84,8 +81,8 @@ export const grokChannel: Channel = {
     supportsModeration: false,
     supportsSize: false,
     supportsBackground: false,
-    supportsAspectRatio: true,
-    supportsResolution: true,
+    aspectRatios: GROK_ASPECT_RATIOS,
+    resolutions: GROK_RESOLUTIONS,
     // 需要图像解码器才能转 PNG，第一版不引这个依赖，改为明确拒绝。
     supportsWebpReferences: false,
   },
@@ -120,12 +117,4 @@ export const grokChannel: Channel = {
       ...(usage !== undefined ? { usage } : {}),
     }
   },
-}
-
-/** `/image-gen` 命令用：校验用户给的比例是否在支持列表里。 */
-export function validateAspectRatio(value: string): string {
-  if (!GROK_ASPECT_RATIOS.includes(value)) {
-    throw new ImageGenError(`Grok does not support this aspect ratio: ${value}`)
-  }
-  return value
 }

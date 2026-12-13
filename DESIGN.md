@@ -1,5 +1,20 @@
 # pi-image-gen 设计
 
+## Magpie 接入
+
+当前版本把 `magpie` 放在内置优先级首位。`image_gen` 通过 Pi 的模型注册表发现 `magpie-images` 的可用模型，通过 `getProviderAuth("magpie-images")` 获取网关认证。所有请求都要通过 `model` 指定完整的 `provider/model`。`src/models.ts` 汇总直连和 Magpie 模型并按 `defaultProvider`、`providerOrder` 排列。工具枚举、命令状态和执行校验共用这份目录，运行时按完整 ID 精确匹配。当前调用格式与能力见 [README](./README.md#首选-magpie)。
+
+`src/channels/magpie-params.ts` 对照 [Magpie 0.1.6192 的尺寸换算](https://github.com/yetone/magpie/blob/36452ae8ccefd9befb3b46e3a11c044bd8447e7e/internal/gateway/draw_tier.go#L161-L196) 和 [xAI REST 契约](https://api.x.ai/api-docs/openapi.json) 定义模型能力。`magpie.ts` 按注册的模型 ID 精确选择请求方式。
+
+- `codex/gpt-image-2` 走标准 Images API。先将比例和档位换算成像素，再发送 `size`，避免网关在 400 或 422 时移除档位重试。
+- 两个 `xai/grok-imagine-image` 系列模型走 `magpie/native/xai/v1/images`。只在请求体去掉 `xai/` 前缀，使用 xAI 规定的 `aspect_ratio` 和 `resolution`。单图编辑仅传 `image`，多图仅传 `images`。
+- 两条路径均按参考图有无选择 `edits` 或 `generations`。其他 ID 使用 Pi 的 `generateImages()`，能力以注册输入为限。请求失败后不切换路径。
+- 保存后从图片头读取实际尺寸，结构化结果的 `sizes` 和 `paths` 一一对应。实际像素与明确请求不符时保留图片并提示。
+
+## 历史设计记录
+
+以下是初始直连设计和迭代记录。当前接口、路由和凭据来源以上文及 README 为准。
+
 让 coding agent 通过一个 `image_gen` tool 调用图像生成，支持三条通道：
 
 | 通道     | 上游                                                    | 授权                          |

@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { assertCapabilities, resolveChannel } from "../src/channels/capabilities.ts"
+import { assertCapabilities } from "../src/channels/capabilities.ts"
+import { availableModels, resolveModel } from "../src/models.ts"
+import { defaultConfig } from "../src/config.ts"
 import type {
   Channel,
   ChannelCapabilities,
-  ChannelDeps,
   GenerateInput,
   ProviderId,
 } from "../src/channels/types.ts"
@@ -18,8 +19,8 @@ function caps(overrides: Partial<ChannelCapabilities> = {}): ChannelCapabilities
     supportsModeration: true,
     supportsSize: false,
     supportsBackground: false,
-    supportsAspectRatio: false,
-    supportsResolution: false,
+    aspectRatios: [],
+    resolutions: [],
     supportsWebpReferences: true,
     ...overrides,
   }
@@ -32,7 +33,6 @@ function fakeChannel(
   return {
     id,
     displayName: id,
-    defaultModel: `${id}-model`,
     loginHint: `login ${id}`,
     capabilities: caps(options.capabilities),
     async isConfigured() {
@@ -48,82 +48,41 @@ function input(overrides: Partial<GenerateInput> = {}): GenerateInput {
   return { prompt: "p", model: "m", n: 1, references: [], ...overrides }
 }
 
-/** 取 promise 的拒绝原因；没拒绝就报错，避免把成功结果当成 Error 用。 */
-async function rejection(promise: Promise<unknown>): Promise<Error> {
-  try {
-    await promise
-  } catch (error) {
-    return error as Error
-  }
-  throw new Error("expected the promise to reject")
-}
+describe("模型目录和路由", () => {
+  const channels = [
+    fakeChannel("openai", { configured: true }),
+    fakeChannel("grok", { configured: false }),
+    fakeChannel("codex", { configured: true }),
+  ]
 
-describe("resolveChannel", () => {
-  const deps: ChannelDeps = makeDeps()
-
-  test("省略 provider 时按 codex → grok → openai 取第一个已配置的", async () => {
-    const channels = [
-      fakeChannel("codex", { configured: false }),
-      fakeChannel("grok", { configured: true }),
-      fakeChannel("openai", { configured: true }),
-    ]
-    const channel = await resolveChannel({ channels, deps })
-    expect(channel.id).toBe("grok")
-  })
-
-  test("defaultProvider 优先于内置顺序", async () => {
-    const channels = [
-      fakeChannel("codex", { configured: true }),
-      fakeChannel("grok", { configured: true }),
-      fakeChannel("openai", { configured: true }),
-    ]
-    const channel = await resolveChannel({ channels, deps, preferred: "openai" })
-    expect(channel.id).toBe("openai")
-  })
-
-  test("providerOrder 排在 defaultProvider 之后", async () => {
-    const channels = [
-      fakeChannel("codex", { configured: true }),
-      fakeChannel("grok", { configured: false }),
-      fakeChannel("openai", { configured: true }),
-    ]
-    const channel = await resolveChannel({ channels, deps, order: ["grok", "openai"] })
-    expect(channel.id).toBe("openai")
-  })
-
-  test("显式指定未配置的通道时报错并列出可用通道", async () => {
-    const channels = [
-      fakeChannel("codex", { configured: false }),
-      fakeChannel("grok", { configured: true }),
-      fakeChannel("openai", { configured: false }),
-    ]
-    const error = await rejection(resolveChannel({ channels, deps, requested: "codex" }))
-    expect(error.message).toContain("codex")
-    expect(error.message).toContain("Available channels: grok")
-  })
-
-  test("一个通道都没配置时给出各自的配置方式", async () => {
-    const channels = [
-      fakeChannel("codex", { configured: false }),
-      fakeChannel("grok", { configured: false }),
-      fakeChannel("openai", { configured: false }),
-    ]
-    const error = await rejection(resolveChannel({ channels, deps }))
-    expect(error.message).toContain("No image channel is configured")
-    expect(error.message).toContain("login codex")
-    expect(error.message).toContain("login grok")
-  })
-
-  test("isConfigured 抛错时按未配置处理，不阻断选择", async () => {
-    const broken: Channel = {
-      ...fakeChannel("codex", { configured: false }),
-      async isConfigured() {
-        throw new Error("store is corrupt")
-      },
+  test("同名模型按完整 ID 唯一匹配，配置只影响排序", async () => {
+    const models = await availableModels(channels, makeDeps(), defaultConfig())
+    expect(models.map((model) => model.id)).toEqual(["codex/gpt-image-2", "openai/gpt-image-2"])
+    for (const preference of [{ defaultProvider: "openai" as const }, { providerOrder: ["openai" as const] }]) {
+      const sorted = await availableModels(channels, makeDeps(), { ...defaultConfig(), ...preference })
+      expect(sorted[0]?.id).toBe("openai/gpt-image-2")
+      expect(resolveModel("codex/gpt-image-2", sorted, channels).channel.id).toBe("codex")
     }
-    const channels = [broken, fakeChannel("grok", { configured: true })]
-    const channel = await resolveChannel({ channels, deps })
-    expect(channel.id).toBe("grok")
+  })
+
+  test("未配置和未知模型都返回错误，不切换渠道", async () => {
+    const models = await availableModels(channels, makeDeps(), defaultConfig())
+    expect(() => resolveModel("grok/grok-imagine-image", models, channels)).toThrow("login grok")
+    expect(() => resolveModel("codex/unknown", models, channels)).toThrow("Available models")
+    expect(() => resolveModel("codex/gpt-image-2", [], channels)).toThrow("No image models")
+  })
+
+  test("旧配置可登记带斜杠的直连模型 ID", async () => {
+    const models = await availableModels(channels, makeDeps(), {
+      ...defaultConfig(), models: { openai: "custom/image" },
+    })
+    expect(resolveModel("openai/custom/image", models, channels).modelId).toBe("custom/image")
+  })
+
+  test("凭据查询失败不会影响其它渠道", async () => {
+    const broken = { ...channels[0]!, async isConfigured() { throw new Error("broken") } }
+    const models = await availableModels([broken, channels[2]!], makeDeps(), defaultConfig())
+    expect(models.map((model) => model.id)).toEqual(["codex/gpt-image-2"])
   })
 })
 
@@ -131,7 +90,7 @@ describe("assertCapabilities", () => {
   const codex = fakeChannel("codex", { configured: true })
   const grok = fakeChannel("grok", {
     configured: true,
-    capabilities: { maxImages: 10, qualities: ["auto", "low", "medium"], supportsAspectRatio: true },
+    capabilities: { maxImages: 10, qualities: ["auto", "low", "medium"], aspectRatios: ["16:9"] },
   })
   const openai = fakeChannel("openai", {
     configured: true,
@@ -159,7 +118,12 @@ describe("assertCapabilities", () => {
 
   test("没有任何通道支持时明确说明", () => {
     const only = fakeChannel("codex", { configured: true })
-    expect(() => assertCapabilities(only, input({ n: 4 }), [only])).toThrow(/No channel supports this request/)
+    expect(() => assertCapabilities(only, input({ n: 4 }), [only])).toThrow(/No available model supports this request/)
+  })
+
+  test("多参数冲突只推荐能满足整个请求的模型", () => {
+    expect(() => assertCapabilities(codex, input({ n: 4, size: "1024x1024" }), all))
+      .toThrow("Supported by: openai.")
   })
 
   test("quality 不在通道支持范围时报错", () => {

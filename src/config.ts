@@ -11,9 +11,9 @@ import { resolveAgentDir } from "./auth/store.ts"
 import { PROVIDER_IDS, type ProviderId } from "./channels/types.ts"
 
 export interface ImageGenConfig {
-  /** 省略 provider 时的首选通道。 */
+  /** 优先展示该通道的模型。 */
   defaultProvider?: ProviderId
-  /** 省略 provider 时的尝试顺序，排在 `defaultProvider` 之后。 */
+  /** 模型的推荐顺序，排在 `defaultProvider` 之后。 */
   providerOrder?: ProviderId[]
   /** 相对 cwd 的输出目录。 */
   outputDir: string
@@ -21,8 +21,8 @@ export interface ImageGenConfig {
   maxConcurrent: number
   /** 最多内联几张图片给模型看；多出来的只给路径。 */
   inlineImages: number
-  /** 各通道的默认模型。 */
-  models: Partial<Record<ProviderId, string>>
+  /** 兼容旧配置，将直连渠道的自定义模型加入可选列表。 */
+  models?: Partial<Record<ProviderId, string>>
 }
 
 export const DEFAULT_OUTPUT_DIR = "generated"
@@ -33,7 +33,6 @@ export function defaultConfig(): ImageGenConfig {
     timeoutMs: 180_000,
     maxConcurrent: 2,
     inlineImages: 4,
-    models: {},
   }
 }
 
@@ -111,6 +110,7 @@ export function parseConfig(value: unknown, path: string): ImageGenConfig {
   if (value["models"] !== undefined) {
     const models = value["models"]
     if (!isRecord(models)) throw new ImageGenError("config.json: models must be an object.")
+    config.models = {}
     for (const [key, model] of Object.entries(models)) {
       if (!(PROVIDER_IDS as readonly string[]).includes(key)) {
         throw new ImageGenError(`config.json: models has an unknown channel: ${key}`)

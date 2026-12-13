@@ -76,7 +76,7 @@ async function setup(
     store,
     grokAuth,
     codexAuth,
-    createDeps: (_ctx: ExtensionContext) => makeDeps({ store, env: process.env }),
+    createDeps: (_ctx: ExtensionContext) => makeDeps({ store, grokAuth, codexAuth, env: process.env }),
     openBrowser: () => options.browserOpened ?? false,
   })
 
@@ -157,7 +157,7 @@ describe("/image-gen status", () => {
     expect(text).toContain("openai")
     expect(text).toContain("/image-gen login codex")
     expect(text).toContain("/image-gen login grok")
-    expect(text).toContain("Default channel")
+    expect(text).toContain("Recommendation order: magpie -> codex -> grok -> openai")
   })
 
   test("识别环境变量提供的 OpenAI Key，但不回显内容", async () => {
@@ -166,6 +166,7 @@ describe("/image-gen status", () => {
     await run(harness, "status")
     const text = lastMessage(harness)
     expect(text).toContain("OPENAI_API_KEY environment variable")
+    expect(text).toContain("openai/gpt-image-2")
     expect(text).not.toContain("sk-super-secret")
   })
 
@@ -447,8 +448,9 @@ describe("completeImageGenArguments（Tab 补全）", () => {
     expect(items[0]?.description).toContain("ChatGPT")
   })
 
-  test("logout 与 default 列出三个通道", () => {
+  test("default 支持 Magpie，logout 保留直连通道", () => {
     expect(values("logout ")).toEqual(["logout codex", "logout grok", "logout openai"])
+    expect(values("default m")).toEqual(["default magpie"])
     expect(values("default g")).toEqual(["default grok"])
   })
 

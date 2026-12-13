@@ -14,7 +14,6 @@ import { parseImageResponse, parseUsage } from "./response.ts"
 import type { Channel, ChannelDeps, GenerateOutput, Quality } from "./types.ts"
 
 export const OPENAI_PROVIDER_ID = "openai"
-export const OPENAI_DEFAULT_MODEL = "gpt-image-2"
 export const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
 export const OPENAI_LOGIN_HINT = "set OPENAI_API_KEY, or run /image-gen key"
@@ -183,7 +182,6 @@ async function buildRequest(
 export const openaiChannel: Channel = {
   id: OPENAI_PROVIDER_ID,
   displayName: "OpenAI Images",
-  defaultModel: OPENAI_DEFAULT_MODEL,
   loginHint: OPENAI_LOGIN_HINT,
   capabilities: {
     maxImages: 10,
@@ -193,8 +191,8 @@ export const openaiChannel: Channel = {
     supportsModeration: true,
     supportsSize: true,
     supportsBackground: true,
-    supportsAspectRatio: false,
-    supportsResolution: false,
+    aspectRatios: [],
+    resolutions: [],
     supportsWebpReferences: true,
   },
 

@@ -53,6 +53,7 @@ const PARAMETER_NAMES = [
 ] as const
 
 export const CHANNEL_LOGIN_HINTS: Record<string, string> = {
+  magpie: "check the connected account in Magpie (Settings → Images)",
   codex: "run /image-gen login codex",
   grok: "run /image-gen login grok",
   openai: "set OPENAI_API_KEY, or run /image-gen key",

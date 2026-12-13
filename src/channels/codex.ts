@@ -21,7 +21,6 @@ import { sendAndParse } from "./request.ts"
 import type { Channel, ChannelDeps, GenerateOutput, Quality } from "./types.ts"
 
 export const CODEX_PROVIDER_ID = "codex"
-export const CODEX_DEFAULT_MODEL = "gpt-image-2"
 export const CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
 /** ai-canvas 实测可用的 originator；pi 自己的 chat 请求用的是 `pi`，若被拒可切换。 */
 export const CODEX_ORIGINATOR = "codex_cli_rs"
@@ -52,7 +51,6 @@ export function buildCodexBody(
 export const codexChannel: Channel = {
   id: CODEX_PROVIDER_ID,
   displayName: "Codex (ChatGPT)",
-  defaultModel: CODEX_DEFAULT_MODEL,
   loginHint: CODEX_LOGIN_HINT,
   capabilities: {
     // Codex 后端每次只出一张，多要直接拒，不做「取第一张」的降级。
@@ -64,8 +62,8 @@ export const codexChannel: Channel = {
     supportsModeration: false,
     supportsSize: true,
     supportsBackground: true,
-    supportsAspectRatio: false,
-    supportsResolution: false,
+    aspectRatios: [],
+    resolutions: [],
     supportsWebpReferences: true,
   },
 

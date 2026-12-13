@@ -1,10 +1,9 @@
 /**
- * `/image-gen` 命令：查看通道状态、登录 Grok、保存 OpenAI Key、设置默认通道。
+ * `/image-gen` 命令：查看通道状态、管理直连凭据、设置推荐顺序。
  *
- * 三条约束：
+ * 两条约束：
  * - **凭据正文永不回显**：既不显示已存的 Key，也不把它写进任何提示文本。
  * - 非交互模式（print / json）没有可用 UI，降级成纯文本通知，不做自定义渲染。
- * - Codex 的凭据属于 pi，这里只管读取状态；要退出请在 pi 里用 `/logout`。
  */
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import type { CodexAuth } from "./auth/codex.ts"
@@ -12,6 +11,7 @@ import { GrokAuth } from "./auth/grok.ts"
 import type { ImageGenAuthStore } from "./auth/store.ts"
 import type { Channel, ChannelDeps, ProviderId } from "./channels/types.ts"
 import { PROVIDER_IDS } from "./channels/types.ts"
+import { availableModels, describeModel, recommendationOrder } from "./models.ts"
 import { OPENAI_KEY_SOURCE_LABELS, detectOpenAiKeySource } from "./channels/openai.ts"
 import { loadConfig, resolveConfigPath, updateConfig, type ImageGenConfig } from "./config.ts"
 import { ImageGenError } from "./util/errors.ts"
@@ -25,6 +25,7 @@ export interface ImageGenCommandOptions {
   createDeps: (ctx: ExtensionContext, config: ImageGenConfig) => ChannelDeps
   /** 打开授权链接。测试注入假实现，避免真去启动浏览器。 */
   openBrowser?: (url: string) => boolean
+  refreshModels?: (ctx: ExtensionContext) => Promise<void>
 }
 
 const USAGE = [
@@ -32,7 +33,7 @@ const USAGE = [
   "  /image-gen                            show channel status",
   "  /image-gen login [codex|grok|openai]  sign in / save a key (prompts when omitted)",
   "  /image-gen logout [codex|grok|openai] remove stored credentials (prompts when omitted)",
-  "  /image-gen default [channel]          set the default channel (codex / grok / openai)",
+  `  /image-gen default [channel]          show this channel first (${PROVIDER_IDS.join(" / ")})`,
   "  /image-gen key [sk-...]               shortcut for `login openai`",
 ].join("\n")
 
@@ -56,7 +57,7 @@ const SUBCOMMANDS: readonly Completion[] = [
   { value: "login", label: "login", description: "Sign in to Codex or Grok" },
   { value: "key", label: "key", description: "Save an OpenAI API key" },
   { value: "logout", label: "logout", description: "Remove a stored credential" },
-  { value: "default", label: "default", description: "Set the default channel" },
+  { value: "default", label: "default", description: "Show a channel first in model recommendations" },
 ]
 
 const LOGIN_TARGETS: readonly Completion[] = [
@@ -66,9 +67,8 @@ const LOGIN_TARGETS: readonly Completion[] = [
 ]
 
 const CHANNEL_TARGETS: readonly Completion[] = [
-  { value: "codex", label: "codex", description: "ChatGPT subscription" },
-  { value: "grok", label: "grok", description: "x.ai subscription" },
-  { value: "openai", label: "openai", description: "OpenAI API key" },
+  { value: "magpie", label: "magpie", description: "Magpie image models registered in Pi" },
+  ...LOGIN_TARGETS,
 ]
 
 /**
@@ -92,9 +92,9 @@ export function completeImageGenArguments(argumentText: string): Completion[] | 
   let targets: readonly Completion[]
   switch (head) {
     case "login":
+    case "logout":
       targets = LOGIN_TARGETS
       break
-    case "logout":
     case "default":
       targets = CHANNEL_TARGETS
       break
@@ -122,10 +122,20 @@ async function statusText(options: ImageGenCommandOptions, ctx: ExtensionContext
   }
 
   const deps = options.createDeps(ctx, config)
-  const lines: string[] = ["Image channels:"]
+  const models = await availableModels(options.channels, deps, config)
+  const lines = ["Available image models (in preference order):"]
+  if (models.length === 0) lines.push("- none")
+  for (const model of models) lines.push(`- ${describeModel(model)}`)
+  lines.push("Image channels:")
 
   for (const channel of options.channels) {
-    const configured = await channel.isConfigured(deps).catch(() => false)
+    if (channel.id === "magpie") {
+      const detail = models.some((model) => model.channel.id === "magpie")
+        ? "managed by Magpie"
+        : `not configured - ${channel.loginHint}`
+      lines.push(`- magpie: ${detail}`)
+      continue
+    }
     if (channel.id === "openai") {
       // 只回报来源，从不回报内容。
       const source = await detectOpenAiKeySource(deps).catch(() => "none" as const)
@@ -159,12 +169,9 @@ async function statusText(options: ImageGenCommandOptions, ctx: ExtensionContext
       lines.push(`- codex: ${detail}`)
       continue
     }
-    lines.push(
-      `- ${channel.id}: ${configured ? "ready" : `not ready - ${channel.loginHint}`}`,
-    )
   }
 
-  lines.push(`Default channel: ${config.defaultProvider ?? "unset (auto-selects codex -> grok -> openai)"}`)
+  lines.push(`Recommendation order: ${recommendationOrder(config).join(" -> ")}`)
   lines.push(`Output directory: <cwd>/${config.outputDir}/`)
   lines.push(`Config file: ${resolveConfigPath()}`)
   lines.push(`Credential file: ${options.store.path}`)
@@ -353,17 +360,17 @@ async function setDefault(
   }
   if (provider === undefined) {
     if (!ctx.hasUI) {
-      ctx.ui.notify("Usage: /image-gen default <codex|grok|openai>", "warning")
+      ctx.ui.notify(`Usage: /image-gen default <${PROVIDER_IDS.join("|")}>`, "warning")
       return
     }
-    const choice = await ctx.ui.select("Select the default image channel", [...PROVIDER_IDS])
+    const choice = await ctx.ui.select("Show models from this channel first", [...PROVIDER_IDS])
     if (choice === undefined) return
     provider = parseProvider(choice)
     if (provider === undefined) return
   }
   try {
     await updateConfig({ defaultProvider: provider })
-    ctx.ui.notify(`Default channel set to ${provider}.`, "info")
+    ctx.ui.notify(`Models from ${provider} will be listed first.`, "info")
   } catch (error) {
     ctx.ui.notify(error instanceof ImageGenError ? error.message : "Could not write the config.", "error")
   }
@@ -424,6 +431,8 @@ export function registerImageGenCommand(pi: ExtensionAPI, options: ImageGenComma
         }
       } catch (error) {
         ctx.ui.notify(error instanceof ImageGenError ? error.message : "Command failed.", "error")
+      } finally {
+        await options.refreshModels?.(ctx)
       }
     },
   })

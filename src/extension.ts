@@ -1,7 +1,6 @@
 /**
  * pi-image-gen：让 coding agent 通过 `image_gen` 工具生成图片。
  *
- * 阶段 1 只接 OpenAI Images（API Key）；codex / grok 通道随后补上。
  * 工厂里只做注册，不启动任何进程、socket 或定时器 —— 长生命周期资源在真正需要时再创建。
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
@@ -10,10 +9,12 @@ import { GrokAuth } from "./auth/grok.ts"
 import { ImageGenAuthStore } from "./auth/store.ts"
 import { codexChannel } from "./channels/codex.ts"
 import { grokChannel } from "./channels/grok.ts"
+import { magpieChannel } from "./channels/magpie.ts"
 import { openaiChannel } from "./channels/openai.ts"
 import type { Channel, ChannelDeps } from "./channels/types.ts"
 import { registerImageGenCommand } from "./commands.ts"
-import type { ImageGenConfig } from "./config.ts"
+import { defaultConfig, loadConfig, type ImageGenConfig } from "./config.ts"
+import { availableModels } from "./models.ts"
 import { registerImageGenTool } from "./tool.ts"
 
 /** 设备码轮询之类的等待用；`signal` 触发时立即拒绝。 */
@@ -46,10 +47,10 @@ export default function imageGenExtension(pi: ExtensionAPI): void {
     fetch: globalThis.fetch,
     now: () => Date.now(),
   })
-  // 顺序即内置优先级：codex → grok → openai。
-  const channels: readonly Channel[] = [codexChannel, grokChannel, openaiChannel]
+  const channels: readonly Channel[] = [magpieChannel, codexChannel, grokChannel, openaiChannel]
 
-  const createDeps = (_ctx: ExtensionContext, config: ImageGenConfig): ChannelDeps => ({
+  const createDeps = (ctx: ExtensionContext, config: ImageGenConfig): ChannelDeps => ({
+    modelRegistry: ctx.modelRegistry,
     fetch: globalThis.fetch,
     store,
     grokAuth,
@@ -60,8 +61,16 @@ export default function imageGenExtension(pi: ExtensionAPI): void {
     sleep,
   })
 
-  registerImageGenTool(pi, { channels, store, createDeps })
-  registerImageGenCommand(pi, { channels, store, grokAuth, codexAuth, createDeps })
+  const options = { channels, store, createDeps }
+  registerImageGenTool(pi, options)
+  // session_start 时其它扩展已经完成了 provider 注册。
+  const refreshModels = async (ctx: ExtensionContext) => {
+    const config = await loadConfig().catch(() => defaultConfig())
+    const models = await availableModels(channels, createDeps(ctx, config), config)
+    registerImageGenTool(pi, options, models)
+  }
+  pi.on("session_start", (_event, ctx) => refreshModels(ctx))
+  registerImageGenCommand(pi, { ...options, grokAuth, codexAuth, refreshModels })
 }
 
 export { ImageGenAuthStore } from "./auth/store.ts"
@@ -69,6 +78,7 @@ export { CodexAuth } from "./auth/codex.ts"
 export { GrokAuth } from "./auth/grok.ts"
 export { codexChannel } from "./channels/codex.ts"
 export { grokChannel } from "./channels/grok.ts"
+export { magpieChannel } from "./channels/magpie.ts"
 export { openaiChannel } from "./channels/openai.ts"
 export { registerImageGenCommand } from "./commands.ts"
 export { registerImageGenTool } from "./tool.ts"

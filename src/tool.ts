@@ -1,15 +1,15 @@
 /**
  * `image_gen` 工具：schema、执行与结果组装。
  *
- * 工具**静态注册一次**：description 写清三条通道、默认优先级与各自的能力差异，`provider` 的
- * enum 固定列出三个可选值。凭据状态变了也不重注册，改为在出错文案里列出当前可用通道。
+ * 按会话中可用的模型更新描述与参数，执行时再检查一次。
  */
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import { keyText } from "@earendil-works/pi-coding-agent"
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai"
 import { Text } from "@earendil-works/pi-tui"
 import { Type, type Static } from "typebox"
-import type { Channel, ChannelDeps, ProviderId } from "./channels/types.ts"
+import { PROVIDER_IDS, type Channel, type ChannelDeps } from "./channels/types.ts"
+import { describeModel, type ImageModelDefinition } from "./models.ts"
 import { runGeneration, type GenerationResult } from "./runner.ts"
 import { loadConfig, type ImageGenConfig } from "./config.ts"
 import { ImageGenError } from "./util/errors.ts"
@@ -17,7 +17,7 @@ import type { ImageGenAuthStore } from "./auth/store.ts"
 
 const QUALITIES = ["auto", "low", "medium", "high", "xhigh", "max"] as const
 const BACKGROUNDS = ["auto", "transparent", "opaque"] as const
-const RESOLUTIONS = ["1k", "1.5k", "2k"] as const
+const RESOLUTIONS = ["auto", "1k", "1.5k", "2k", "4k", "1K", "1.5K", "2K", "4K"] as const
 const MODERATIONS = ["auto", "low"] as const
 
 /**
@@ -33,88 +33,91 @@ function stringEnum<T extends readonly string[]>(
   return Type.Unsafe<T[number]>({ type: "string", enum: [...values], ...options })
 }
 
-const DESCRIPTION = `Generate an image from a text prompt, optionally guided by reference images (image-to-image).
+function description(models: readonly ImageModelDefinition[]): string {
+  const list = models.length > 0
+    ? models.map((model) => `- ${describeModel(model)}`).join("\n")
+    : "No models discovered yet. Run /image-gen to check available models and sign-in options."
+  return `Generate or edit images. Specify an exact provider/model ID and a prompt.
+Models are listed in preference order. Only pass the generation options listed for that model.
+${list}
 
-Channels — choose with \`provider\`; when omitted the first configured channel wins in this order: codex, grok, openai.
-- codex: ChatGPT subscription through pi's existing OpenAI login. Exactly 1 image per call, up to 5 reference images, supports size/quality (up to high)/background. No aspectRatio/resolution.
-- grok: x.ai subscription. 1-10 images, up to 5 reference images, supports aspectRatio and resolution. No size/background.
-- openai: OpenAI Images API key. 1-10 images, up to 16 reference images, supports size/quality/background/moderation.
+All models accept outputPath and returnImage. Images are saved under ./generated/ by default.
+An unavailable model or unsupported option fails without switching models or channels.`
+}
 
-Generated images are saved to ./generated/ (configurable) and may be returned inline so you can look at them.
+function parametersFor(models: readonly ImageModelDefinition[]) {
+  return Type.Object(
+    {
+      prompt: Type.String({
+        minLength: 1,
+        maxLength: 12_000,
+        description: "What to draw. Be specific about subject, style, composition, and lighting.",
+      }),
+      model: Type.String({
+        pattern: `^(${PROVIDER_IDS.join("|")})/[^/\\s]+(?:/[^/\\s]+)*$`,
+        ...(models.length > 0 ? { enum: models.map((model) => model.id) } : {}),
+        description: "Complete provider/model ID including the channel prefix, e.g. magpie/codex/gpt-image-2.",
+      }),
+      n: Type.Optional(
+        Type.Integer({
+          minimum: 1,
+          maximum: 10,
+          description: "Number of images within the selected model’s limit.",
+        }),
+      ),
+      size: Type.Optional(
+        Type.String({
+          description:
+            '"auto" or "WxH" for models listing size. Sides <= 3840, multiples of 16, ratio 1:3-3:1. Magpie also accepts a listed aspectRatio or resolution as size.',
+        }),
+      ),
+      quality: Type.Optional(
+        stringEnum(QUALITIES, {
+          description: "Choose a quality listed for the selected model.",
+        }),
+      ),
+      background: Type.Optional(
+        stringEnum(BACKGROUNDS, {
+          description: "Transparent background needs PNG output.",
+        }),
+      ),
+      moderation: Type.Optional(
+        stringEnum(MODERATIONS, {
+          description:
+            'openai only: content moderation strength. Defaults to "low", which is filtered less aggressively by the upstream.',
+        }),
+      ),
+      aspectRatio: Type.Optional(
+        Type.String({ description: 'Choose a listed aspect ratio, e.g. "16:9".' }),
+      ),
+      resolution: Type.Optional(stringEnum(RESOLUTIONS, { description: "Choose a listed tier. Both K and k are accepted." })),
+      references: Type.Optional(
+        Type.Array(Type.String(), {
+          maxItems: 16,
+          description:
+            "Reference image paths for models with image input. Relative paths resolve from the working directory.",
+        }),
+      ),
+      reference_images: Type.Optional(Type.Array(Type.String(), {
+        maxItems: 16, description: "Magpie alias for references. Use one field only.",
+      })),
+      outputPath: Type.Optional(
+        Type.String({
+          description:
+            "Where to write the image: a directory, or a file path ending in .png/.jpg/.webp. Defaults to <cwd>/generated/.",
+        }),
+      ),
+      returnImage: Type.Optional(
+        Type.Boolean({
+          description: "Return the image inline so you can see it. Defaults to true.",
+        }),
+      ),
+    },
+    { additionalProperties: false },
+  )
+}
 
-This tool never switches channels silently. If the selected channel cannot honor a parameter, the call fails and names the channels that can, so you can retry deliberately.`
-
-const Parameters = Type.Object(
-  {
-    prompt: Type.String({
-      minLength: 1,
-      maxLength: 12_000,
-      description: "What to draw. Be specific about subject, style, composition, and lighting.",
-    }),
-    provider: Type.Optional(
-      stringEnum(["codex", "grok", "openai"], {
-        description:
-          "Which channel to use. Omit to use the first configured channel (codex, grok, openai).",
-      }),
-    ),
-    model: Type.Optional(
-      Type.String({ description: "Override the channel's default image model." }),
-    ),
-    n: Type.Optional(
-      Type.Integer({
-        minimum: 1,
-        maximum: 10,
-        description: "How many images to generate. codex supports only 1.",
-      }),
-    ),
-    size: Type.Optional(
-      Type.String({
-        description:
-          'openai and codex: "auto" or "WxH" (e.g. 1024x1024). Sides <= 3840, multiples of 16, ratio 1:3-3:1.',
-      }),
-    ),
-    quality: Type.Optional(
-      stringEnum(QUALITIES, {
-        description:
-          "openai: all values. codex: up to high. grok: up to medium. Defaults to the channel default.",
-      }),
-    ),
-    background: Type.Optional(
-      stringEnum(BACKGROUNDS, {
-        description: "openai and codex: transparent background needs PNG output.",
-      }),
-    ),
-    moderation: Type.Optional(
-      stringEnum(MODERATIONS, {
-        description:
-          'openai only: content moderation strength. Defaults to "low", which is filtered less aggressively by the upstream.',
-      }),
-    ),
-    aspectRatio: Type.Optional(
-      Type.String({ description: 'grok only, e.g. "16:9", "1:1", "auto".' }),
-    ),
-    resolution: Type.Optional(stringEnum(RESOLUTIONS, { description: "grok only." })),
-    references: Type.Optional(
-      Type.Array(Type.String(), {
-        maxItems: 16,
-        description:
-          "Reference image paths (absolute, or relative to the working directory) for image-to-image. Up to 5 for codex/grok, 16 for openai.",
-      }),
-    ),
-    outputPath: Type.Optional(
-      Type.String({
-        description:
-          "Where to write the image: a directory, or a file path ending in .png/.jpg/.webp. Defaults to <cwd>/generated/.",
-      }),
-    ),
-    returnImage: Type.Optional(
-      Type.Boolean({
-        description: "Return the image inline so you can see it. Defaults to true.",
-      }),
-    ),
-  },
-  { additionalProperties: false },
-)
+const Parameters = parametersFor([])
 
 const UsageSchema = Type.Object({
   input: Type.Optional(Type.Integer()),
@@ -124,6 +127,7 @@ const UsageSchema = Type.Object({
 
 const DetailsSchema = Type.Object({
   paths: Type.Array(Type.String()),
+  sizes: Type.Array(Type.Union([Type.String(), Type.Null()])),
   provider: Type.Optional(Type.String()),
   model: Type.Optional(Type.String()),
   imageCount: Type.Integer(),
@@ -134,6 +138,7 @@ const DetailsSchema = Type.Object({
 
 export interface ImageGenDetails {
   paths: string[]
+  sizes?: (string | null)[]
   provider?: string
   model?: string
   imageCount: number
@@ -213,7 +218,6 @@ function expandedParamLines(args: ImageGenParams): string[] {
     }
     lines.push(`${label}: ${String(value)}`)
   }
-  push("provider", args.provider)
   push("model", args.model)
   push("n", args.n)
   push("size", args.size)
@@ -222,17 +226,14 @@ function expandedParamLines(args: ImageGenParams): string[] {
   push("moderation", args.moderation)
   push("aspectRatio", args.aspectRatio)
   push("resolution", args.resolution)
-  push("references", args.references)
+  push("references", args.references ?? args.reference_images)
   push("outputPath", args.outputPath)
   return lines
 }
 
 function formatResultSummary(details: ImageGenDetails, theme: Theme): string {
   const parts = [`${details.imageCount} image${details.imageCount === 1 ? "" : "s"}`]
-  const providerModel = [details.provider, details.model]
-    .filter((part): part is string => typeof part === "string" && part.length > 0)
-    .join(" / ")
-  if (providerModel.length > 0) parts.push(`with ${providerModel}`)
+  if (details.model) parts.push(`with ${details.model}`)
   if (details.upstreamMs !== undefined) parts.push(`in ${formatSeconds(details.upstreamMs)}`)
   return theme.fg("success", parts.join(" "))
 }
@@ -261,15 +262,16 @@ function formatImageGenResult(
   }
 
   const lines = [formatResultSummary(details, theme)]
+  const paths = details.paths.map((path, i) => details.sizes?.[i] ? `${path} (${details.sizes[i]})` : path)
   if (expanded) {
-    for (const path of details.paths) lines.push(theme.fg("toolOutput", path))
+    for (const path of paths) lines.push(theme.fg("toolOutput", path))
     for (const warning of details.warnings) lines.push(theme.fg("warning", `Warning: ${warning}`))
     const total = details.usage?.total
     if (total !== undefined) lines.push(theme.fg("dim", `Upstream usage: ${total} tokens`))
     return lines.join("\n")
   }
 
-  for (const path of details.paths.slice(0, COLLAPSED_RESULT_PATHS)) {
+  for (const path of paths.slice(0, COLLAPSED_RESULT_PATHS)) {
     lines.push(theme.fg("toolOutput", path))
   }
   const hiddenPaths = details.paths.length - COLLAPSED_RESULT_PATHS
@@ -288,9 +290,9 @@ function formatImageGenResult(
 function successText(result: GenerationResult, inlineCount: number): string {
   const lines: string[] = []
   lines.push(
-    `Generated ${result.images.length} image(s) with ${result.provider} / ${result.model} in ${formatSeconds(result.upstreamMs)}:`,
+    `Generated ${result.images.length} image(s) with ${result.model} in ${formatSeconds(result.upstreamMs)}:`,
   )
-  for (const image of result.images) lines.push(`- ${image.path}`)
+  for (const image of result.images) lines.push(`- ${image.path}${image.size ? ` (${image.size})` : ""}`)
   if (result.images.length > inlineCount) {
     lines.push(
       `(Only the first ${inlineCount} image(s) are inlined; the rest are at the paths listed above - use the read tool to view them.)`,
@@ -323,6 +325,7 @@ function structuredFrom(result: GenerationResult): JsonObject {
 
   const structured: Record<string, JsonValue> = {
     paths: result.images.map((image) => image.path),
+    sizes: result.images.map((image) => image.size ?? null),
     provider: result.provider,
     model: result.model,
     imageCount: result.images.length,
@@ -333,14 +336,18 @@ function structuredFrom(result: GenerationResult): JsonObject {
   return structured
 }
 
-export function registerImageGenTool(pi: ExtensionAPI, options: ImageGenToolOptions): void {
+export function registerImageGenTool(
+  pi: ExtensionAPI,
+  options: ImageGenToolOptions,
+  models: readonly ImageModelDefinition[] = [],
+): void {
   pi.registerTool({
     name: "image_gen",
     label: "Generate Image",
-    description: DESCRIPTION,
+    description: description(models),
     promptSnippet:
-      "Generate an image from a text prompt (optionally guided by reference images).",
-    parameters: Parameters,
+      "Generate an image with an explicitly selected image model and optional reference images.",
+    parameters: parametersFor(models),
     outputSchema: DetailsSchema,
     // 通道内有并发闸门，同批调用串行执行。
     executionMode: "sequential",
@@ -367,6 +374,9 @@ export function registerImageGenTool(pi: ExtensionAPI, options: ImageGenToolOpti
     },
 
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      if ("provider" in params) {
+        return failure(new ImageGenError("Use model: provider/model and remove the separate provider field."))
+      }
       const prompt = params.prompt.trim()
       if (prompt.length === 0) {
         return failure(new ImageGenError("prompt must not be empty."))
@@ -384,10 +394,7 @@ export function registerImageGenTool(pi: ExtensionAPI, options: ImageGenToolOpti
         const result = await runGeneration({
           request: {
             prompt,
-            ...(params.provider !== undefined
-              ? { provider: params.provider as ProviderId }
-              : {}),
-            ...(params.model !== undefined ? { model: params.model } : {}),
+            model: params.model,
             ...(params.n !== undefined ? { n: params.n } : {}),
             ...(params.size !== undefined ? { size: params.size } : {}),
             ...(params.quality !== undefined ? { quality: params.quality } : {}),
@@ -396,6 +403,7 @@ export function registerImageGenTool(pi: ExtensionAPI, options: ImageGenToolOpti
             ...(params.aspectRatio !== undefined ? { aspectRatio: params.aspectRatio } : {}),
             ...(params.resolution !== undefined ? { resolution: params.resolution } : {}),
             ...(params.references !== undefined ? { references: params.references } : {}),
+            ...(params.reference_images !== undefined ? { reference_images: params.reference_images } : {}),
             ...(params.outputPath !== undefined ? { outputPath: params.outputPath } : {}),
           },
           cwd: ctx.cwd,
@@ -419,6 +427,7 @@ export function registerImageGenTool(pi: ExtensionAPI, options: ImageGenToolOpti
 
         const details: ImageGenDetails = {
           paths: result.images.map((image) => image.path),
+          sizes: result.images.map((image) => image.size ?? null),
           provider: result.provider,
           model: result.model,
           imageCount: result.images.length,

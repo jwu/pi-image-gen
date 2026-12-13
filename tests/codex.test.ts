@@ -142,8 +142,8 @@ describe("codexChannel", () => {
       maxImages: 1,
       maxReferenceImages: 5,
       qualities: ["auto", "low", "medium", "high"],
-      supportsAspectRatio: false,
-      supportsResolution: false,
+      aspectRatios: [],
+      resolutions: [],
     })
   })
 })

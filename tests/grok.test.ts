@@ -115,8 +115,8 @@ describe("grokChannel", () => {
       qualities: ["auto", "low", "medium"],
       supportsSize: false,
       supportsBackground: false,
-      supportsAspectRatio: true,
-      supportsResolution: true,
+      aspectRatios: expect.arrayContaining(["16:9"]),
+      resolutions: ["1k", "1.5k", "2k"],
       supportsWebpReferences: false,
     })
   })

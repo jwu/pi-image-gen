@@ -2,15 +2,16 @@
 
 给 coding agent 用的图片生成工具：在 pi 里注册一个 `image_gen` 工具，让模型直接生图。
 
-三条通道，按你的订阅/Key 自由选择：
+默认优先推荐 Magpie。每次调用都用完整的 `provider/model` 指定接入方式和模型。
 
 | 通道     | 上游                                    | 凭据                                                    |
 | -------- | --------------------------------------- | ------------------------------------------------------- |
+| `magpie` | Pi 中注册的 `magpie-images`              | 复用 Magpie 已配置的账号，无需在插件里再登录             |
 | `codex`  | `chatgpt.com/backend-api/codex/images/*` | 插件自己的 ChatGPT OAuth（`/image-gen login codex`）      |
 | `grok`   | `api.x.ai/v1/images/*`                  | 插件自己的 x.ai 设备码登录（`/image-gen login grok`）     |
 | `openai` | `{OPENAI_BASE_URL}/images/*`            | `OPENAI_API_KEY` 环境变量，或插件保存的 Key              |
 
-凭据**完全由本插件自己维护**（`<agent-dir>/image-gen/auth.json`），与 pi 的 `/login` 互不干扰。
+直连通道使用自己的凭据。通过 `/image-gen login` 保存的凭据位于 `<agent-dir>/image-gen/auth.json`。
 
 ## 安装
 
@@ -27,10 +28,34 @@ pi -e /path/to/pi-image-gen
 
 装好后：
 
-- 让 agent「生成一张 XXX 的图」→ 模型调用 `image_gen`
-- `/image-gen` 查看通道状态
+- 让 agent 生成图片。每次调用 `image_gen` 都要传 `prompt` 和具体的 `model`。
+- `/image-gen` 查看可用模型、每个模型的参数和通道状态。
 
-## 先用起来
+## 首选 Magpie
+
+在 Magpie 的 Settings → Images 启用图片模型，并将它们接入 Pi。重载 Pi 后，`/image-gen` 会列出可用的 Magpie 模型。
+工具的 `model` 字段包含渠道前缀。第一个 `/` 后面的内容是上游的完整模型 ID。Agent 能在工具说明中看到可选模型及参数，模型枚举会在会话启动、重载和执行 `/image-gen` 命令后刷新。
+
+```js
+// 按 Magpie 的写法指定比例和档位，换算后请求 3840x2160
+image_gen({ model: "magpie/codex/gpt-image-2", prompt: "窗边的橘猫", size: "16:9", resolution: "4K", quality: "high" })
+
+// 精确像素与背景
+image_gen({ model: "magpie/codex/gpt-image-2", prompt: "水彩猫咪贴纸", size: "1024x1024", background: "transparent" })
+
+// xAI 原生参数由 Magpie 转发
+image_gen({ model: "magpie/xai/grok-imagine-image-2.0", prompt: "海滨城市夜景", aspectRatio: "21:9", resolution: "1.5k", n: 2 })
+
+// 单图编辑沿用输入比例
+image_gen({ model: "magpie/xai/grok-imagine-image", prompt: "画成水彩", reference_images: ["cat.png"] })
+
+// 走直连渠道，指定尺寸和质量
+image_gen({ model: "codex/gpt-image-2", prompt: "窗边的橘猫", size: "1536x1024", quality: "high" })
+```
+
+**旧调用迁移**  原先的 `{ provider: "magpie", model: "codex/gpt-image-2" }` 改为 `{ model: "magpie/codex/gpt-image-2" }`。单独使用 `codex/gpt-image-2` 将走插件的 Codex 直连登录。独立的 `provider` 入参和不带渠道前缀的模型名都会被拒绝。
+
+## 直连登录
 
 **Codex（用 ChatGPT 订阅生图）**：
 
@@ -64,7 +89,24 @@ pi -e /path/to/pi-image-gen
 
 也可以直接用 `OPENAI_API_KEY` 环境变量（优先级最高）：`OPENAI_API_KEY` → 插件凭据文件。
 
-## 通道能力对照
+## Magpie 模型能力
+
+| 完整模型 ID | 张数 | 尺寸与分辨率 | 其他参数 |
+| --- | --- | --- | --- |
+| `magpie/codex/gpt-image-2` | 1–4 | 精确像素，或比例配合 `1K`、`2K`、`4K` | `quality` 到 `high`，`background`，最多 5 张参考图 |
+| `magpie/xai/grok-imagine-image` | 1–10 | 枚举比例，`1K`、`1.5K`、`2K` | 最多 5 张参考图 |
+| `magpie/xai/grok-imagine-image-2.0` | 1–10 | 同上 | 最多 5 张参考图 |
+| 其他 Magpie 模型 | 1 | 模型默认 | Pi 声明图片输入时最多 5 张 PNG 或 JPEG |
+
+这三个已适配的模型可用 PNG、JPEG、WebP 参考图，单张最多 20 MiB，合计最多 40 MiB。表中张数是请求上限。Codex 订阅可能少返回，xAI 编辑接口的实际张数上限也取决于上游。`/image-gen` 会列出当前可用的模型和支持的参数值。
+
+- **Codex** 通过 Magpie 标准 Images 接口生成和编辑。指定像素时单独使用 `size`。比例可写在 `size` 或 `aspectRatio`，范围为 1:3 至 3:1。只给比例时按 1K 换算，只给档位时按正方形换算。插件按 Magpie 0.1.6192 的规则计算像素，4K 的 16:9 为 3840×2160，正方形为 2880×2880。省略尺寸和档位或指定 `resolution: "auto"` 时交给上游决定。插件不读取 Magpie MCP 的默认分辨率设置。
+- **xAI** 需要在 Magpie 中配置支持原生转发的 xAI API Key，按该账号计费。单图编辑不能指定比例，多图编辑和文生图可指定。REST 接口未声明 `quality` 和 `background`，插件会拒绝这两个参数。
+- 两条路径都从 Pi 取得 Magpie 网关地址和认证。网关失败时直接报错，插件不会改用直连凭据或换模型。其他 Magpie 模型继续通过 Pi 的图片适配器调用。
+
+## 直连通道能力对照
+
+内置直连模型包括 `codex/gpt-image-2`、`grok/grok-imagine-image-2.0`、`grok/grok-imagine-image` 和 `openai/gpt-image-2`。直连模型按通道凭据列出，实际访问权限与额度取决于上游账号。
 
 |                        | codex        | grok         | openai        |
 | ---------------------- | ------------ | ------------ | ------------- |
@@ -79,28 +121,26 @@ pi -e /path/to/pi-image-gen
 | WebP 参考图            | ✅           | ❌（自己转） | ✅            |
 | 计费                   | 订阅额度     | 订阅额度     | **按量付费**  |
 
-参数与通道不匹配时**直接报错**，并告诉你哪个通道支持，不会静默换通道 —— 因为从订阅通道悄悄切到
-付费 Key 等于替你花钱。
+参数与模型不匹配时，插件会在本地报错并列出兼容的已配置模型。请求失败不会自动换渠道或模型。
 
 ## 工具参数
 
 | 参数          | 说明                                                                 |
 | ------------- | -------------------------------------------------------------------- |
 | `prompt`      | 必填，1–12000 字                                                      |
-| `provider`    | `codex` / `grok` / `openai`；省略时按 `codex → grok → openai` 选第一个已配置的 |
-| `model`       | 覆盖该通道的默认模型                                                  |
+| `model`       | 必填，完整的 `provider/model`，例如 `magpie/codex/gpt-image-2` |
 | `n`           | 生成几张                                                              |
-| `size`        | `auto` 或 `1024x1024`（单边 ≤3840、16 的倍数、比例 1:3–3:1）           |
+| `size`        | `auto` 或 `1024x1024`（单边 ≤3840、16 的倍数、比例 1:3–3:1）。已适配的 Magpie 模型还可在这里写比例或档位           |
 | `quality`     | `auto` / `low` / `medium` / `high` / `xhigh` / `max`                  |
 | `background`  | `auto` / `transparent` / `opaque`                                     |
 | `moderation`  | `auto` / `low`；**仅 openai 通道**，省略时会发 `low`                 |
-| `aspectRatio` | 如 `16:9`（grok）                                                     |
-| `resolution`  | `1k` / `1.5k` / `2k`（grok）                                          |
-| `references`  | 参考图路径数组（图生图/编辑）                                          |
+| `aspectRatio` | 如 `16:9`，支持范围见模型清单                                                     |
+| `resolution`  | 按模型选择 `auto` / `1K` / `1.5K` / `2K` / `4K`，也接受小写 `k`                                          |
+| `references`  | 参考图路径数组，也可用 Magpie 的 `reference_images`，二者只填一项                                          |
 | `outputPath`  | 目录，或带图片扩展名的文件路径；默认 `<cwd>/generated/`                |
 | `returnImage` | 是否把图片内联返回给模型看，默认 `true`                                |
 
-生成的文件按实际格式落盘（`.png` / `.jpg` / `.webp`），权限 `0600`，路径会写进工具结果。
+生成的文件按实际格式落盘（`.png` / `.jpg` / `.webp`），权限 `0600`，工具结果的 `sizes` 与 `paths` 顺序一致，无法读取尺寸时对应项为 `null`。实际尺寸与请求像素不符或返回张数不足时会在 `warnings` 中提示。
 
 ## 终端渲染
 
@@ -110,7 +150,7 @@ pi -e /path/to/pi-image-gen
 - **鼠标**：fullscreen 模式下点击卡片，单独展开或收起这一张。
 
 折叠时调用行只显示提示词首行（约 80 字符）；展开后显示完整提示词（保留换行）以及显式传入的
-`provider` / `model` / `n` / `size` / `quality` / `aspectRatio` / `references` / `outputPath` 等参数。
+`model` / `n` / `size` / `quality` / `aspectRatio` / `references` / `outputPath` 等参数。
 结果卡片同理：折叠显示图片数、通道 / 模型、耗时和前三条路径，展开后列出全部路径、warning 与 usage。
 
 ## 配置（可选）
@@ -119,17 +159,17 @@ pi -e /path/to/pi-image-gen
 
 ```jsonc
 {
-  "defaultProvider": "codex",              // 省略 provider 时的首选
-  "providerOrder": ["grok", "openai"],     // 其次的尝试顺序
+  "defaultProvider": "magpie",             // 优先展示该渠道的模型
+  "providerOrder": ["codex", "grok", "openai"], // 其余通道的推荐顺序
   "outputDir": "generated",                // 相对 cwd
   "timeoutMs": 180000,
   "maxConcurrent": 2,
-  "inlineImages": 4,                       // 最多内联几张给模型
-  "models": { "codex": "gpt-image-2" }
+  "inlineImages": 4                        // 最多内联几张给模型
 }
 ```
 
-优先级：工具参数 > 配置文件 > 内置默认。
+`defaultProvider` 和 `providerOrder` 仅调整列表的推荐顺序，内置顺序为 `magpie → codex → grok → openai`。
+旧配置中的 `models` 可以为每个直连通道额外登记一个上游模型 ID，例如 `"models": { "openai": "vendor/my-model" }` 会增加 `openai/vendor/my-model`，沿用 OpenAI 兼容通道的参数校验。Magpie 模型由 Pi 发现。
 
 常用环境变量：
 
@@ -145,7 +185,7 @@ pi -e /path/to/pi-image-gen
 
 | 命令                            | 作用                          |
 | ------------------------------- | ----------------------------- |
-| `/image-gen`                    | 查看三条通道的状态与凭据来源  |
+| `/image-gen`                    | 查看并刷新模型和参数清单，显示直连凭据来源  |
 | `/image-gen login`              | 选择通道登录或粘贴 API Key（codex / grok / openai）|
 | `/image-gen login codex`        | 直接登录 Codex（脚本/非交互场景用）    |
 | `/image-gen login grok`         | 设备码登录 Grok               |
@@ -153,7 +193,7 @@ pi -e /path/to/pi-image-gen
 | `/image-gen key [sk-...]`       | `login openai` 的快捷方式     |
 | `/image-gen logout`             | 列出已存凭据供选择删除        |
 | `/image-gen logout <codex\|grok\|openai>` | 直接删除指定凭据   |
-| `/image-gen default [通道]`     | 设置默认通道                  |
+| `/image-gen default [通道]`     | 优先展示所选通道的模型        |
 
 `/image-gen` 支持 Tab 补全：输入 `/image-gen ` 后按 Tab 列出子命令，`login` / `logout` / `default`
 后面继续按 Tab 会列出通道名。（`key` 后面是自由输入，不补全。）
@@ -179,9 +219,9 @@ pi 用 `undici.EnvHttpProxyAgent` 装了**全局 HTTP dispatcher**，所以只�
 
 ## 安全与成本
 
-- 凭据只存两处：插件自己的 `<agent-dir>/image-gen/auth.json`（目录 `0700`、文件 `0600`、跨进程锁 +
+- 直连渠道的凭据来自插件自己的 `<agent-dir>/image-gen/auth.json`（目录 `0700`、文件 `0600`、跨进程锁 +
   原子写），以及可选的 `OPENAI_API_KEY` 环境变量。任何提示、日志、工具结果都不回显凭据正文。
-- **不碰 pi 的登录**：不读也不写 `~/.pi/agent/auth.json`，登录/退出完全走 `/image-gen`。
+- Magpie 的模型与认证由 Pi 的模型注册表解析。直连渠道通过 `/image-gen` 单独管理凭据。
 - **只接受上游返回的 base64 图片**。上游若只给 `url`，一律拒绝 —— 不下载任意 URL。
 - **不自动重试、不自动降级、不自动换通道**。失败就是失败，避免重复计费。
 - 有并发闸门（默认同时 2 个任务），超出直接报错。
