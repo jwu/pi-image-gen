@@ -9,7 +9,7 @@ import { ImageGenError } from "../src/util/errors.ts"
 import { JPEG_BYTES, makeDeps, PNG_BYTES } from "./helpers.ts"
 
 async function workspace(): Promise<string> {
-  return mkdtemp(join(tmpdir(), "pi-image-gen-run-"))
+  return mkdtemp(join(tmpdir(), "pi-media-gen-run-"))
 }
 
 function outputChannel(

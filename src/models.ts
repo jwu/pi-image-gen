@@ -65,11 +65,11 @@ export function resolveModel(
     ? ` ${channel.loginHint.replace(/\.$/, "")}.` : ""
   const available = models.length > 0
     ? `Available models: ${models.map((candidate) => candidate.id).join(", ")}.`
-    : "No image models are configured. Run /image-gen to check setup."
+    : "No image models are configured. Run /media-gen to check setup."
   throw new ImageGenError(`Image model ${id} is unavailable.${hint} ${available}`)
 }
 
-/** 工具描述与 /image-gen 使用相同的参数清单。 */
+/** 工具描述与 /media-gen 使用相同的参数清单。 */
 export function describeModel({ id, capabilities: caps }: ImageModelDefinition): string {
   const options = [`n=1${caps.maxImages > 1 ? `-${caps.maxImages}` : ""}`]
   if (caps.maxReferenceImages > 0) {

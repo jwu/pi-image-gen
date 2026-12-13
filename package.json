@@ -1,13 +1,13 @@
 {
-  "name": "@johnnywu/pi-image-gen",
-  "version": "0.3.0",
-  "description": "Image generation tool for the pi coding agent (Magpie / Codex / Grok / OpenAI Images)",
+  "name": "@johnnywu/pi-media-gen",
+  "version": "0.4.0",
+  "description": "Media generation for the Pi coding agent. Generate and edit images with Magpie, Codex, Grok or OpenAI.",
   "type": "module",
   "license": "MIT",
   "author": "Johnny Wu",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jwu/pi-image-gen.git"
+    "url": "git+https://github.com/jwu/pi-media-gen.git"
   },
   "keywords": [
     "pi-package",

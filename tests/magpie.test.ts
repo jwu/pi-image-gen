@@ -72,7 +72,7 @@ const channels = [directChannel, magpieChannel]
 
 test("routes the full Magpie ID even when a direct channel is preferred", async () => {
   const { deps, calls, requests } = registry([grok, codex])
-  const cwd = await mkdtemp(join(tmpdir(), "pi-image-gen-magpie-"))
+  const cwd = await mkdtemp(join(tmpdir(), "pi-media-gen-magpie-"))
   try {
     const result = await runGeneration({
       request: { prompt: input.prompt, model: `magpie/${grok.id}` },
@@ -110,7 +110,7 @@ test("advertises model-specific input capabilities and rejects an unavailable Ma
 
 test("rejects incompatible Magpie requests before generation and suggests full IDs", async () => {
   const { deps, calls, requests } = registry([codex, grok])
-  const cwd = await mkdtemp(join(tmpdir(), "pi-image-gen-magpie-"))
+  const cwd = await mkdtemp(join(tmpdir(), "pi-media-gen-magpie-"))
   try {
     await writeFile(join(cwd, "ref.png"), PNG_BYTES)
     const options = { cwd, config: defaultConfig(), channels, deps }
@@ -145,7 +145,7 @@ test("checks the explicitly requested Magpie model for reference support", async
 
 test("Magpie Codex edit uses registry auth, exact pixels and reports the observed output", async () => {
   const { deps, calls } = registry([codex])
-  const cwd = await mkdtemp(join(tmpdir(), "pi-image-gen-codex-edit-"))
+  const cwd = await mkdtemp(join(tmpdir(), "pi-media-gen-codex-edit-"))
   const png = new Uint8Array([...PNG_BYTES, 0, 0, 4, 0, 0, 0, 4, 0])
   const http = stubFetch(() => jsonResponse({ data: [{ b64_json: pngBase64(png) }], usage: { total_tokens: 14 } }))
   deps.fetch = http.fetch

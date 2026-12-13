@@ -73,11 +73,11 @@ describe("codexChannel", () => {
     ).toBe(false)
   })
 
-  test("未登录时提示用 /image-gen login codex", async () => {
+  test("未登录时提示用 /media-gen login codex", async () => {
     const deps = makeDeps({
       codexAuth: codexAuthStub({
         credentials: async () => {
-          throw new ImageGenError("Codex 尚未登录。执行 /image-gen login codex")
+          throw new ImageGenError("Codex 尚未登录。执行 /media-gen login codex")
         },
       }),
     })

@@ -16,7 +16,7 @@ import type { Channel, ChannelDeps, GenerateOutput, Quality } from "./types.ts"
 export const OPENAI_PROVIDER_ID = "openai"
 export const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
-export const OPENAI_LOGIN_HINT = "set OPENAI_API_KEY, or run /image-gen key"
+export const OPENAI_LOGIN_HINT = "set OPENAI_API_KEY, or run /media-gen key"
 
 export const OPENAI_QUALITIES: readonly Quality[] = [
   "auto",
@@ -65,7 +65,7 @@ export function validateSize(size: string): string {
 
 export type OpenAiKeySource = "env" | "file" | "none"
 
-/** 凭据来源说明，供 `/image-gen` 展示用。 */
+/** 凭据来源说明，供 `/media-gen` 展示用。 */
 export const OPENAI_KEY_SOURCE_LABELS: Record<OpenAiKeySource, string> = {
   env: "OPENAI_API_KEY environment variable",
   file: "plugin credential file",
@@ -84,7 +84,7 @@ export const OPENAI_KEY_SOURCE_LABELS: Record<OpenAiKeySource, string> = {
  * - `GET /v1/models` 虽然 200，但返回的是 ChatGPT 内部的 `{models:[{slug:…}]}` 结构，
  *   不是标准 OpenAI API 的 `{data:[…]}`。
  *
- * 接上它只会让 `/image-gen` 显示「已配置」而实际调用必顶 401，比不接更糟。
+ * 接上它只会让 `/media-gen` 显示「已配置」而实际调用必顶 401，比不接更糟。
  * 要用 ChatGPT 订阅生图请走 codex 通道（provider `openai-codex`）。
  */
 export async function resolveOpenAiApiKey(

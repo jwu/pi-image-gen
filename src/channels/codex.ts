@@ -1,7 +1,7 @@
 /**
  * Codex 通道（`api: "codex-images"`，实验）。
  *
- * 凭据由插件自己维护（`auth/codex.ts` 的 `/image-gen login codex`），与 pi 的登录完全隔离。
+ * 凭据由插件自己维护（`auth/codex.ts` 的 `/media-gen login codex`），与 pi 的登录完全隔离。
  * 端点固定在 `chatgpt.com/backend-api/codex`，凭据只发往这个官方 backend。
  *
  * 与 OpenAI API Key 通道的差异（照 ai-canvas 的实测结论）：

@@ -34,7 +34,7 @@ export function jsonResponse(body: unknown, status = 200): Response {
 }
 
 export function temporaryAuthPath(): string {
-  return join(tmpdir(), `pi-image-gen-test-${randomUUID()}`, "auth.json")
+  return join(tmpdir(), `pi-media-gen-test-${randomUUID()}`, "auth.json")
 }
 
 export function makeDeps(overrides: Partial<ChannelDeps> = {}): ChannelDeps {

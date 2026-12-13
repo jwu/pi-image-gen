@@ -16,7 +16,7 @@ import { MAX_TOKEN_RESPONSE_BYTES, readLimitedBytes, withTimeout } from "../util
 import type { ImageGenAuthStore } from "./store.ts"
 
 export const CODEX_PROVIDER_ID = "codex"
-export const CODEX_LOGIN_HINT = "run /image-gen login codex"
+export const CODEX_LOGIN_HINT = "run /media-gen login codex"
 
 const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 const ISSUER = "https://auth.openai.com"

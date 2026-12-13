@@ -1,13 +1,13 @@
 /**
- * 插件配置：`<agent-dir>/image-gen/config.json`，可选。文件不存在时全部走内置默认值。
+ * 插件配置：`<agent-dir>/media-gen/config.json`，可选。文件不存在时全部走内置默认值。
  *
  * 优先级：tool 参数 > 配置文件 > 内置默认。
  */
 import { randomBytes } from "node:crypto"
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { dirname } from "node:path"
 import { ImageGenError } from "./util/errors.ts"
-import { resolveAgentDir } from "./auth/store.ts"
+import { mediaFilePath } from "./paths.ts"
 import { PROVIDER_IDS, type ProviderId } from "./channels/types.ts"
 
 export interface ImageGenConfig {
@@ -37,9 +37,7 @@ export function defaultConfig(): ImageGenConfig {
 }
 
 export function resolveConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env["PI_IMAGE_GEN_CONFIG_FILE"]
-  if (override !== undefined && override.trim().length > 0) return override
-  return join(resolveAgentDir(env), "image-gen", "config.json")
+  return mediaFilePath("config.json", env)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -159,7 +157,7 @@ async function writeJsonAtomically(path: string, value: unknown): Promise<void> 
   }
 }
 
-/** 读-改-写配置；只用于 `/image-gen default` 这类局部修改。 */
+/** 读-改-写配置；只用于 `/media-gen default` 这类局部修改。 */
 export async function updateConfig(
   patch: Partial<ImageGenConfig>,
   options: { env?: NodeJS.ProcessEnv; path?: string } = {},

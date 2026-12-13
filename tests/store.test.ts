@@ -9,8 +9,8 @@ function store(): ImageGenAuthStore {
 }
 
 describe("resolveAuthFilePath", () => {
-  test("默认落在 agent 目录下的 image-gen/auth.json", () => {
-    expect(resolveAuthFilePath({} as NodeJS.ProcessEnv)).toMatch(/\.pi\/agent\/image-gen\/auth\.json$/)
+  test("默认落在 agent 目录下的 media-gen/auth.json", () => {
+    expect(resolveAuthFilePath({} as NodeJS.ProcessEnv)).toMatch(/\.pi\/agent\/media-gen\/auth\.json$/)
   })
 
   test("PI_CODING_AGENT_DIR 改变 agent 目录", () => {
@@ -19,9 +19,9 @@ describe("resolveAuthFilePath", () => {
     )
   })
 
-  test("PI_IMAGE_GEN_AUTH_FILE 直接覆盖文件路径", () => {
+  test("PI_MEDIA_GEN_AUTH_FILE 直接覆盖文件路径", () => {
     expect(
-      resolveAuthFilePath({ PI_IMAGE_GEN_AUTH_FILE: "/tmp/a.json" } as NodeJS.ProcessEnv),
+      resolveAuthFilePath({ PI_MEDIA_GEN_AUTH_FILE: "/tmp/a.json" } as NodeJS.ProcessEnv),
     ).toBe("/tmp/a.json")
   })
 })

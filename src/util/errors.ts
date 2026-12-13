@@ -54,9 +54,9 @@ const PARAMETER_NAMES = [
 
 export const CHANNEL_LOGIN_HINTS: Record<string, string> = {
   magpie: "check the connected account in Magpie (Settings → Images)",
-  codex: "run /image-gen login codex",
-  grok: "run /image-gen login grok",
-  openai: "set OPENAI_API_KEY, or run /image-gen key",
+  codex: "run /media-gen login codex",
+  grok: "run /media-gen login grok",
+  openai: "set OPENAI_API_KEY, or run /media-gen key",
 }
 
 function unsupportedParameter(failure: UpstreamFailure): string | undefined {
@@ -89,14 +89,14 @@ export function mapUpstreamFailure(failure: UpstreamFailure, provider: string): 
     return new ImageGenError(
       "This credential is not authorized for image generation (a ChatGPT subscription login " +
         "does not cover the Images API). Use an OpenAI API key, or sign in to a subscription " +
-        "channel with /image-gen login codex or /image-gen login grok.",
+        "channel with /media-gen login codex or /media-gen login grok.",
       options,
     )
   }
   if (failure.status === 401) {
     return new ImageGenError(
       provider === "codex"
-        ? "Codex credentials are unavailable. Sign in again with /image-gen login codex."
+        ? "Codex credentials are unavailable. Sign in again with /media-gen login codex."
         : `${provider} credentials are unavailable. ${CHANNEL_LOGIN_HINTS[provider] ?? "Check your credentials."}`,
       options,
     )

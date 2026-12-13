@@ -71,7 +71,7 @@ export function buildGrokBody(
 export const grokChannel: Channel = {
   id: GROK_PROVIDER_ID,
   displayName: "Grok (x.ai)",
-  loginHint: "run /image-gen login grok",
+  loginHint: "run /media-gen login grok",
   capabilities: {
     maxImages: 10,
     maxReferenceImages: GROK_MAX_REFERENCE_IMAGES,

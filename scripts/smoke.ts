@@ -9,7 +9,7 @@
  * 用法：bun run scripts/smoke.ts
  */
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -44,9 +44,17 @@ const { loadExtensions } = (await import(loaderPath)) as {
   }>
 }
 
-const temp = await mkdtemp(join(tmpdir(), "pi-image-gen-smoke-"))
-process.env["PI_IMAGE_GEN_CONFIG_FILE"] = join(temp, "config.json")
-process.env["PI_IMAGE_GEN_AUTH_FILE"] = join(temp, "auth.json")
+const temp = await mkdtemp(join(tmpdir(), "pi-media-gen-smoke-"))
+process.env["PI_CODING_AGENT_DIR"] = temp
+for (const prefix of ["PI_IMAGE_GEN", "PI_MEDIA_GEN"]) {
+  delete process.env[`${prefix}_CONFIG_FILE`]
+  delete process.env[`${prefix}_AUTH_FILE`]
+}
+await mkdir(join(temp, "image-gen"))
+await writeFile(join(temp, "image-gen", "config.json"), JSON.stringify({ inlineImages: 2 }))
+await writeFile(join(temp, "image-gen", "auth.json"), JSON.stringify({
+  version: 1, providers: { openai: { type: "api_key", key: "mock-legacy-key" } },
+}))
 delete process.env["OPENAI_API_KEY"]
 
 const result = await loadExtensions(
@@ -69,19 +77,20 @@ if (!toolNames.includes("image_gen")) {
 }
 
 const commandNames = result.extensions.flatMap((extension) => [...extension.commands.keys()])
-if (!commandNames.includes("image-gen")) {
-  console.error(`/image-gen was not registered; registered commands: ${commandNames.join(", ") || "(none)"}`)
+assert(commandNames.includes("image-gen"), "Missing /image-gen alias")
+if (!commandNames.includes("media-gen")) {
+  console.error(`/media-gen was not registered; registered commands: ${commandNames.join(", ") || "(none)"}`)
   process.exit(1)
 }
 
 // Tab 补全也是对外契约的一部分，值得写死在这里。
 const imageGen = result.extensions
   .flatMap((extension) => [...extension.commands.entries()])
-  .find(([name]) => name === "image-gen")?.[1] as
+  .find(([name]) => name === "media-gen")?.[1] as
   | { getArgumentCompletions?: unknown }
   | undefined
 if (typeof imageGen?.getArgumentCompletions !== "function") {
-  console.error("/image-gen is missing getArgumentCompletions (Tab completion)")
+  console.error("/media-gen is missing getArgumentCompletions (Tab completion)")
   process.exit(1)
 }
 
@@ -99,12 +108,15 @@ try {
   for (const handler of extension.handlers.get("session_start") ?? []) {
     await handler({ type: "session_start", reason: "startup" }, ctx)
   }
-  assert.deepEqual(models(), ["magpie/codex/example"])
+  assert.deepEqual(models(), ["magpie/codex/example", "openai/gpt-image-2"])
+  assert.equal(JSON.parse(await readFile(join(temp, "media-gen", "config.json"), "utf8")).inlineImages, 2)
   assert.match(tool().description, /magpie\/codex\/example .*text only/)
-  const command = extension.commands.get("image-gen")!
+  const command = extension.commands.get("media-gen")!
+  await extension.commands.get("image-gen")!.handler("logout openai", ctx)
+  assert.deepEqual(models(), ["magpie/codex/example"])
   await command.handler("login openai sk-smoke-test", ctx)
   assert.deepEqual(models(), ["magpie/codex/example", "openai/gpt-image-2"])
-  await command.handler("default openai", ctx)
+  await extension.commands.get("image-gen")!.handler("default openai", ctx)
   assert.deepEqual(models(), ["openai/gpt-image-2", "magpie/codex/example"])
   await command.handler("logout openai", ctx)
   assert.deepEqual(models(), ["magpie/codex/example"])
@@ -129,7 +141,7 @@ try {
   } finally {
     globalThis.fetch = originalFetch
   }
-  console.log("✓ Pi tool loading, Tab completion, model discovery and Magpie generation with mocked HTTP passed.")
+  console.log("✓ Pi loading, migration, command aliases, Tab completion, model discovery and mocked Magpie generation passed.")
 } finally {
   await rm(temp, { recursive: true, force: true })
 }

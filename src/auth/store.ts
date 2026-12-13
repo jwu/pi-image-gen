@@ -1,5 +1,5 @@
 /**
- * 插件自己的凭据库：`<agent-dir>/image-gen/auth.json`。
+ * 插件自己的凭据库：`<agent-dir>/media-gen/auth.json`。
  *
  * 与 pi 的登录完全隔离：只有 Grok 与 Codex 的 OAuth、以及可选的 OpenAI API Key。
  *
@@ -9,8 +9,9 @@
  */
 import { randomBytes } from "node:crypto"
 import { chmod, lstat, mkdir, open, readFile, rename, unlink, utimes } from "node:fs/promises"
-import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname } from "node:path"
+import { mediaFilePath } from "../paths.ts"
+export { resolveAgentDir } from "../paths.ts"
 
 export type Credential =
   | { type: "api_key"; key: string }
@@ -43,16 +44,8 @@ function isErrno(error: unknown, code: string): boolean {
   return (error as NodeJS.ErrnoException).code === code
 }
 
-export function resolveAgentDir(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env["PI_CODING_AGENT_DIR"]
-  if (override !== undefined && override.trim().length > 0) return override
-  return join(homedir(), ".pi", "agent")
-}
-
 export function resolveAuthFilePath(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env["PI_IMAGE_GEN_AUTH_FILE"]
-  if (override !== undefined && override.trim().length > 0) return override
-  return join(resolveAgentDir(env), "image-gen", "auth.json")
+  return mediaFilePath("auth.json", env)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

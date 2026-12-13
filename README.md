@@ -1,40 +1,53 @@
-# pi-image-gen
+# pi-media-gen
 
-给 coding agent 用的图片生成工具：在 pi 里注册一个 `image_gen` 工具，让模型直接生图。
+Pi 的媒体生成扩展。当前提供 `image_gen` 工具，支持文生图和参考图编辑。
 
 默认优先推荐 Magpie。每次调用都用完整的 `provider/model` 指定接入方式和模型。
 
 | 通道     | 上游                                    | 凭据                                                    |
 | -------- | --------------------------------------- | ------------------------------------------------------- |
 | `magpie` | Pi 中注册的 `magpie-images`              | 复用 Magpie 已配置的账号，无需在插件里再登录             |
-| `codex`  | `chatgpt.com/backend-api/codex/images/*` | 插件自己的 ChatGPT OAuth（`/image-gen login codex`）      |
-| `grok`   | `api.x.ai/v1/images/*`                  | 插件自己的 x.ai 设备码登录（`/image-gen login grok`）     |
+| `codex`  | `chatgpt.com/backend-api/codex/images/*` | 插件自己的 ChatGPT OAuth（`/media-gen login codex`）      |
+| `grok`   | `api.x.ai/v1/images/*`                  | 插件自己的 x.ai 设备码登录（`/media-gen login grok`）     |
 | `openai` | `{OPENAI_BASE_URL}/images/*`            | `OPENAI_API_KEY` 环境变量，或插件保存的 Key              |
 
-直连通道使用自己的凭据。通过 `/image-gen login` 保存的凭据位于 `<agent-dir>/image-gen/auth.json`。
+直连通道使用自己的凭据。通过 `/media-gen login` 保存的凭据位于 `<agent-dir>/media-gen/auth.json`。
 
 ## 安装
 
 ```bash
 # 从 npm
-pi install npm:@johnnywu/pi-image-gen
+pi install npm:@johnnywu/pi-media-gen
 
 # 或从 git
-pi install git:github.com/jwu/pi-image-gen
+pi install git:github.com/jwu/pi-media-gen
 
 # 本地试用，不写任何配置
-pi -e /path/to/pi-image-gen
+pi -e /path/to/pi-media-gen
 ```
 
 装好后：
 
 - 让 agent 生成图片。每次调用 `image_gen` 都要传 `prompt` 和具体的 `model`。
-- `/image-gen` 查看可用模型、每个模型的参数和通道状态。
+- `/media-gen` 查看可用模型、每个模型的参数和通道状态。
+
+## 从 pi-image-gen 升级
+
+从 npm 安装过旧版的用户，请先结束旧会话中的登录和生成任务，再在终端切换包。两个包都注册 `image_gen`，避免同时启用。
+
+```bash
+pi remove npm:@johnnywu/pi-image-gen
+pi install npm:@johnnywu/pi-media-gen
+```
+
+重新启动 Pi 或执行 `/reload`，用 `/media-gen` 查看已配置的模型。原命令 `/image-gen` 仍可使用，`image_gen` 的名称和参数保持不变。
+
+加载扩展时会将 `<agent-dir>/image-gen/` 下的 `config.json` 和 `auth.json` 分别迁入 `<agent-dir>/media-gen/`。新目录已有同名文件时使用新文件并保留旧文件。通过环境变量指定的文件仍在原处使用。旧的 `PI_IMAGE_GEN_CONFIG_FILE` 和 `PI_IMAGE_GEN_AUTH_FILE` 继续生效，同时设置时优先使用对应的 `PI_MEDIA_GEN_*` 变量。
 
 ## 首选 Magpie
 
-在 Magpie 的 Settings → Images 启用图片模型，并将它们接入 Pi。重载 Pi 后，`/image-gen` 会列出可用的 Magpie 模型。
-工具的 `model` 字段包含渠道前缀。第一个 `/` 后面的内容是上游的完整模型 ID。Agent 能在工具说明中看到可选模型及参数，模型枚举会在会话启动、重载和执行 `/image-gen` 命令后刷新。
+在 Magpie 的 Settings → Images 启用图片模型，并将它们接入 Pi。重载 Pi 后，`/media-gen` 会列出可用的 Magpie 模型。
+工具的 `model` 字段包含渠道前缀。第一个 `/` 后面的内容是上游的完整模型 ID。Agent 能在工具说明中看到可选模型及参数，模型枚举会在会话启动、重载和执行 `/media-gen` 命令后刷新。
 
 ```js
 // 按 Magpie 的写法指定比例和档位，换算后请求 3840x2160
@@ -60,7 +73,7 @@ image_gen({ model: "codex/gpt-image-2", prompt: "窗边的橘猫", size: "1536x1
 **Codex（用 ChatGPT 订阅生图）**：
 
 ```
-/image-gen login codex
+/media-gen login codex
 ```
 
 会启动一个本地回调服务（`127.0.0.1:1455`）并**自动在浏览器里打开授权页**，登录完成后会自动回到本机。
@@ -72,7 +85,7 @@ image_gen({ model: "codex/gpt-image-2", prompt: "窗边的橘猫", size: "1536x1
 **Grok（x.ai 订阅）**：
 
 ```
-/image-gen login grok
+/media-gen login grok
 ```
 
 会自动打开授权页面，确认页面上显示的代码即可（链接里已经带上了 code，通常不用手输）。
@@ -82,9 +95,9 @@ image_gen({ model: "codex/gpt-image-2", prompt: "窗边的橘猫", size: "1536x1
 **OpenAI API Key**：
 
 ```
-/image-gen login          # 选单里选 “OpenAI API key”
-/image-gen login openai   # 同上，直接进入输入框
-/image-gen key sk-...     # 快捷方式，适合脚本
+/media-gen login          # 选单里选 “OpenAI API key”
+/media-gen login openai   # 同上，直接进入输入框
+/media-gen key sk-...     # 快捷方式，适合脚本
 ```
 
 也可以直接用 `OPENAI_API_KEY` 环境变量（优先级最高）：`OPENAI_API_KEY` → 插件凭据文件。
@@ -98,7 +111,7 @@ image_gen({ model: "codex/gpt-image-2", prompt: "窗边的橘猫", size: "1536x1
 | `magpie/xai/grok-imagine-image-2.0` | 1–10 | 同上 | 最多 5 张参考图 |
 | 其他 Magpie 模型 | 1 | 模型默认 | Pi 声明图片输入时最多 5 张 PNG 或 JPEG |
 
-这三个已适配的模型可用 PNG、JPEG、WebP 参考图，单张最多 20 MiB，合计最多 40 MiB。表中张数是请求上限。Codex 订阅可能少返回，xAI 编辑接口的实际张数上限也取决于上游。`/image-gen` 会列出当前可用的模型和支持的参数值。
+这三个已适配的模型可用 PNG、JPEG、WebP 参考图，单张最多 20 MiB，合计最多 40 MiB。表中张数是请求上限。Codex 订阅可能少返回，xAI 编辑接口的实际张数上限也取决于上游。`/media-gen` 会列出当前可用的模型和支持的参数值。
 
 - **Codex** 通过 Magpie 标准 Images 接口生成和编辑。指定像素时单独使用 `size`。比例可写在 `size` 或 `aspectRatio`，范围为 1:3 至 3:1。只给比例时按 1K 换算，只给档位时按正方形换算。插件按 Magpie 0.1.6192 的规则计算像素，4K 的 16:9 为 3840×2160，正方形为 2880×2880。省略尺寸和档位或指定 `resolution: "auto"` 时交给上游决定。插件不读取 Magpie MCP 的默认分辨率设置。
 - **xAI** 需要在 Magpie 中配置支持原生转发的 xAI API Key，按该账号计费。单图编辑不能指定比例，多图编辑和文生图可指定。REST 接口未声明 `quality` 和 `background`，插件会拒绝这两个参数。
@@ -155,7 +168,7 @@ image_gen({ model: "codex/gpt-image-2", prompt: "窗边的橘猫", size: "1536x1
 
 ## 配置（可选）
 
-`<agent-dir>/image-gen/config.json`，默认目录是 `~/.pi/agent/`：
+`<agent-dir>/media-gen/config.json`，默认目录是 `~/.pi/agent/`：
 
 ```jsonc
 {
@@ -178,24 +191,24 @@ image_gen({ model: "codex/gpt-image-2", prompt: "窗边的橘猫", size: "1536x1
 | `OPENAI_API_KEY`          | OpenAI 通道的 Key（优先于插件凭据文件） |
 | `OPENAI_BASE_URL`         | 中转地址，默认 `https://api.openai.com/v1` |
 | `PI_CODING_AGENT_DIR`     | 改 agent 目录                           |
-| `PI_IMAGE_GEN_CONFIG_FILE`| 直接指定 config.json 路径               |
-| `PI_IMAGE_GEN_AUTH_FILE`  | 直接指定凭据文件路径                    |
+| `PI_MEDIA_GEN_CONFIG_FILE`| 直接指定 config.json 路径               |
+| `PI_MEDIA_GEN_AUTH_FILE`  | 直接指定凭据文件路径                    |
 
 ## 命令
 
 | 命令                            | 作用                          |
 | ------------------------------- | ----------------------------- |
-| `/image-gen`                    | 查看并刷新模型和参数清单，显示直连凭据来源  |
-| `/image-gen login`              | 选择通道登录或粘贴 API Key（codex / grok / openai）|
-| `/image-gen login codex`        | 直接登录 Codex（脚本/非交互场景用）    |
-| `/image-gen login grok`         | 设备码登录 Grok               |
-| `/image-gen login openai sk-...`| 直接存入 OpenAI Key           |
-| `/image-gen key [sk-...]`       | `login openai` 的快捷方式     |
-| `/image-gen logout`             | 列出已存凭据供选择删除        |
-| `/image-gen logout <codex\|grok\|openai>` | 直接删除指定凭据   |
-| `/image-gen default [通道]`     | 优先展示所选通道的模型        |
+| `/media-gen`                    | 查看并刷新模型和参数清单，显示直连凭据来源  |
+| `/media-gen login`              | 选择通道登录或粘贴 API Key（codex / grok / openai）|
+| `/media-gen login codex`        | 直接登录 Codex（脚本/非交互场景用）    |
+| `/media-gen login grok`         | 设备码登录 Grok               |
+| `/media-gen login openai sk-...`| 直接存入 OpenAI Key           |
+| `/media-gen key [sk-...]`       | `login openai` 的快捷方式     |
+| `/media-gen logout`             | 列出已存凭据供选择删除        |
+| `/media-gen logout <codex\|grok\|openai>` | 直接删除指定凭据   |
+| `/media-gen default [通道]`     | 优先展示所选通道的模型        |
 
-`/image-gen` 支持 Tab 补全：输入 `/image-gen ` 后按 Tab 列出子命令，`login` / `logout` / `default`
+`/media-gen` 支持 Tab 补全：输入 `/media-gen ` 后按 Tab 列出子命令，`login` / `logout` / `default`
 后面继续按 Tab 会列出通道名。（`key` 后面是自由输入，不补全。）
 
 不带参数时，`login` 与 `logout` 会弹出选择界面（与 pi 的 `/login` 一致）；带参数的形式仍然保留，
@@ -219,9 +232,9 @@ pi 用 `undici.EnvHttpProxyAgent` 装了**全局 HTTP dispatcher**，所以只�
 
 ## 安全与成本
 
-- 直连渠道的凭据来自插件自己的 `<agent-dir>/image-gen/auth.json`（目录 `0700`、文件 `0600`、跨进程锁 +
+- 直连渠道的凭据来自插件自己的 `<agent-dir>/media-gen/auth.json`（目录 `0700`、文件 `0600`、跨进程锁 +
   原子写），以及可选的 `OPENAI_API_KEY` 环境变量。任何提示、日志、工具结果都不回显凭据正文。
-- Magpie 的模型与认证由 Pi 的模型注册表解析。直连渠道通过 `/image-gen` 单独管理凭据。
+- Magpie 的模型与认证由 Pi 的模型注册表解析。直连渠道通过 `/media-gen` 单独管理凭据。
 - **只接受上游返回的 base64 图片**。上游若只给 `url`，一律拒绝 —— 不下载任意 URL。
 - **不自动重试、不自动降级、不自动换通道**。失败就是失败，避免重复计费。
 - 有并发闸门（默认同时 2 个任务），超出直接报错。

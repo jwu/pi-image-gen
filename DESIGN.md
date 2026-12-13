@@ -1,4 +1,6 @@
-# pi-image-gen 设计
+# pi-media-gen 设计
+
+从 0.4.0 起，扩展使用 `@johnnywu/pi-media-gen` 包名和 `/media-gen` 命令。`/image-gen` 保留为别名，两者共用同一套登录凭据、补全和模型刷新逻辑。`src/paths.ts` 在注册前迁移旧版的默认配置和凭据，详见 [升级说明](./README.md#从-pi-image-gen-升级)。
 
 ## Magpie 接入
 

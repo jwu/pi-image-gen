@@ -56,7 +56,7 @@ function setup(channels: Channel[] = [workingChannel()]) {
     createDeps: () =>
       makeDeps({
         store,
-        env: { PI_IMAGE_GEN_CONFIG_FILE: "/nonexistent/config.json" },
+        env: { PI_MEDIA_GEN_CONFIG_FILE: "/nonexistent/config.json" },
         now: () => Date.UTC(2025, 0, 1),
       }),
   })
@@ -65,7 +65,7 @@ function setup(channels: Channel[] = [workingChannel()]) {
 }
 
 async function context(): Promise<ExtensionContext> {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-image-gen-tool-"))
+  const cwd = await mkdtemp(join(tmpdir(), "pi-media-gen-tool-"))
   return {
     cwd,
     mode: "tui",

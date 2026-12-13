@@ -62,7 +62,7 @@ async function setup(
   let command: RegisteredCommand | undefined
   const pi = {
     registerCommand(_name: string, registered: Omit<RegisteredCommand, "name" | "sourceInfo">) {
-      command = { ...registered, name: "image-gen", sourceInfo: {} as never }
+      if (_name === "media-gen") command = { ...registered, name: _name, sourceInfo: {} as never }
     },
   } as unknown as ExtensionAPI
 
@@ -90,7 +90,7 @@ async function setup(
     inputCalls: 0,
   } as Harness
 
-  const cwd = await mkdtemp(join(tmpdir(), "pi-image-gen-cmd-"))
+  const cwd = await mkdtemp(join(tmpdir(), "pi-media-gen-cmd-"))
   harness.ctx = {
     cwd,
     mode: options.hasUI === false ? "print" : "tui",
@@ -116,20 +116,20 @@ async function setup(
   return harness
 }
 
-const originalConfigFile = process.env["PI_IMAGE_GEN_CONFIG_FILE"]
+const originalConfigFile = process.env["PI_MEDIA_GEN_CONFIG_FILE"]
 const originalOpenAiKey = process.env["OPENAI_API_KEY"]
 
 beforeEach(async () => {
-  process.env["PI_IMAGE_GEN_CONFIG_FILE"] = join(
-    await mkdtemp(join(tmpdir(), "pi-image-gen-cfg-")),
+  process.env["PI_MEDIA_GEN_CONFIG_FILE"] = join(
+    await mkdtemp(join(tmpdir(), "pi-media-gen-cfg-")),
     "config.json",
   )
   delete process.env["OPENAI_API_KEY"]
 })
 
 afterEach(() => {
-  if (originalConfigFile === undefined) delete process.env["PI_IMAGE_GEN_CONFIG_FILE"]
-  else process.env["PI_IMAGE_GEN_CONFIG_FILE"] = originalConfigFile
+  if (originalConfigFile === undefined) delete process.env["PI_MEDIA_GEN_CONFIG_FILE"]
+  else process.env["PI_MEDIA_GEN_CONFIG_FILE"] = originalConfigFile
   if (originalOpenAiKey === undefined) delete process.env["OPENAI_API_KEY"]
   else process.env["OPENAI_API_KEY"] = originalOpenAiKey
 })
@@ -143,11 +143,11 @@ function lastMessage(harness: Harness): string {
 }
 
 async function writtenConfig(): Promise<Record<string, unknown>> {
-  const raw = await readFile(process.env["PI_IMAGE_GEN_CONFIG_FILE"] as string, "utf8")
+  const raw = await readFile(process.env["PI_MEDIA_GEN_CONFIG_FILE"] as string, "utf8")
   return JSON.parse(raw) as Record<string, unknown>
 }
 
-describe("/image-gen status", () => {
+describe("/media-gen status", () => {
   test("列出三条通道并标注未配置原因", async () => {
     const harness = await setup()
     await run(harness, "")
@@ -155,8 +155,8 @@ describe("/image-gen status", () => {
     expect(text).toContain("codex")
     expect(text).toContain("grok")
     expect(text).toContain("openai")
-    expect(text).toContain("/image-gen login codex")
-    expect(text).toContain("/image-gen login grok")
+    expect(text).toContain("/media-gen login codex")
+    expect(text).toContain("/media-gen login grok")
     expect(text).toContain("Recommendation order: magpie -> codex -> grok -> openai")
   })
 
@@ -179,7 +179,7 @@ describe("/image-gen status", () => {
   })
 })
 
-describe("/image-gen key", () => {
+describe("/media-gen key", () => {
   test("直接给出的 Key 被保存且不进通知文本", async () => {
     const harness = await setup()
     await run(harness, "key sk-abc123")
@@ -211,7 +211,7 @@ describe("/image-gen key", () => {
   })
 })
 
-describe("/image-gen logout", () => {
+describe("/media-gen logout", () => {
   test("删除插件保存的 OpenAI Key", async () => {
     const harness = await setup()
     await harness.store.set("openai", { type: "api_key", key: "k" })
@@ -254,7 +254,7 @@ describe("/image-gen logout", () => {
   })
 })
 
-describe("/image-gen default", () => {
+describe("/media-gen default", () => {
   test("写入配置文件", async () => {
     const harness = await setup()
     await run(harness, "default grok")
@@ -274,7 +274,7 @@ describe("/image-gen default", () => {
   })
 })
 
-describe("/image-gen login", () => {
+describe("/media-gen login", () => {
   test("grok 登录时把 user code 与网址告知用户", async () => {
     let called = false
     const harness = await setup({
@@ -417,7 +417,7 @@ describe("/image-gen login", () => {
   })
 })
 
-describe("/image-gen 未知子命令", () => {
+describe("/media-gen 未知子命令", () => {
   test("显示用法", async () => {
     const harness = await setup()
     await run(harness, "wat")

@@ -26,7 +26,7 @@ describe("mapUpstreamFailure", () => {
   })
 
   test("codex 的鉴权失败提示重新登录", () => {
-    expect(mapUpstreamFailure({ status: 401 }, "codex").message).toContain("/image-gen login codex")
+    expect(mapUpstreamFailure({ status: 401 }, "codex").message).toContain("/media-gen login codex")
   })
 
   test("ChatGPT 订阅凭据被硬边界拦住时指明出路", () => {
@@ -40,7 +40,7 @@ describe("mapUpstreamFailure", () => {
     )
     expect(error.message).toContain("not authorized for image generation")
     expect(error.message).toContain("OpenAI API key")
-    expect(error.message).toContain("/image-gen login codex")
+    expect(error.message).toContain("/media-gen login codex")
     // 不应该落到笼统的“凭据不可用”。
     expect(error.message).not.toContain("credentials are unavailable")
   })

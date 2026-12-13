@@ -1,5 +1,5 @@
 /**
- * `/image-gen` 命令：查看通道状态、管理直连凭据、设置推荐顺序。
+ * `/media-gen` 命令：查看通道状态、管理直连凭据、设置推荐顺序。
  *
  * 两条约束：
  * - **凭据正文永不回显**：既不显示已存的 Key，也不把它写进任何提示文本。
@@ -30,11 +30,11 @@ export interface ImageGenCommandOptions {
 
 const USAGE = [
   "Usage:",
-  "  /image-gen                            show channel status",
-  "  /image-gen login [codex|grok|openai]  sign in / save a key (prompts when omitted)",
-  "  /image-gen logout [codex|grok|openai] remove stored credentials (prompts when omitted)",
-  `  /image-gen default [channel]          show this channel first (${PROVIDER_IDS.join(" / ")})`,
-  "  /image-gen key [sk-...]               shortcut for `login openai`",
+  "  /media-gen                            show channel status",
+  "  /media-gen login [codex|grok|openai]  sign in / save a key (prompts when omitted)",
+  "  /media-gen logout [codex|grok|openai] remove stored credentials (prompts when omitted)",
+  `  /media-gen default [channel]          show this channel first (${PROVIDER_IDS.join(" / ")})`,
+  "  /media-gen key [sk-...]               shortcut for `login openai`",
 ].join("\n")
 
 function parseProvider(value: string | undefined): ProviderId | undefined {
@@ -231,14 +231,14 @@ const LOGIN_CHOICES = [
 
 /**
  * 无参数时给选择界面，与 pi 的 `/login` 一致（API Key 也在里面，它也是一种“登录”）。
- * `/image-gen login codex` 这类显式写法仍然可用，方便脚本与非交互场景。
+ * `/media-gen login codex` 这类显式写法仍然可用，方便脚本与非交互场景。
  */
 async function loginInteractively(
   options: ImageGenCommandOptions,
   ctx: ExtensionCommandContext,
 ): Promise<void> {
   if (!ctx.hasUI) {
-    ctx.ui.notify("Usage: /image-gen login <codex|grok|openai>", "warning")
+    ctx.ui.notify("Usage: /media-gen login <codex|grok|openai>", "warning")
     return
   }
   const selected = await ctx.ui.select(
@@ -261,7 +261,7 @@ async function saveOpenAiKey(
   let value = inline
   if (value === undefined || value.trim().length === 0) {
     if (!ctx.hasUI) {
-      ctx.ui.notify("Cannot prompt for a key in non-interactive mode. Pass it directly: /image-gen key sk-...", "error")
+      ctx.ui.notify("Cannot prompt for a key in non-interactive mode. Pass it directly: /media-gen key sk-...", "error")
       return
     }
     value = await ctx.ui.input("OpenAI API Key", "sk-...")
@@ -329,7 +329,7 @@ async function logout(
       return
     }
     if (!ctx.hasUI) {
-      ctx.ui.notify("Usage: /image-gen logout <codex|grok|openai>", "warning")
+      ctx.ui.notify("Usage: /media-gen logout <codex|grok|openai>", "warning")
       return
     }
     const selected = await ctx.ui.select(
@@ -344,7 +344,7 @@ async function logout(
   }
 
   if (!(await removeCredential(options, ctx, target))) {
-    ctx.ui.notify("Usage: /image-gen logout <codex|grok|openai>", "warning")
+    ctx.ui.notify("Usage: /media-gen logout <codex|grok|openai>", "warning")
   }
 }
 
@@ -360,7 +360,7 @@ async function setDefault(
   }
   if (provider === undefined) {
     if (!ctx.hasUI) {
-      ctx.ui.notify(`Usage: /image-gen default <${PROVIDER_IDS.join("|")}>`, "warning")
+      ctx.ui.notify(`Usage: /media-gen default <${PROVIDER_IDS.join("|")}>`, "warning")
       return
     }
     const choice = await ctx.ui.select("Show models from this channel first", [...PROVIDER_IDS])
@@ -377,7 +377,7 @@ async function setDefault(
 }
 
 export function registerImageGenCommand(pi: ExtensionAPI, options: ImageGenCommandOptions): void {
-  pi.registerCommand("image-gen", {
+  const command: Parameters<ExtensionAPI["registerCommand"]>[1] = {
     description: "Manage image generation channels (status / sign-in / credentials / default)",
     getArgumentCompletions: completeImageGenArguments,
     handler: async (args, ctx) => {
@@ -406,11 +406,11 @@ export function registerImageGenCommand(pi: ExtensionAPI, options: ImageGenComma
               return
             }
             if (target === "openai") {
-              // `/image-gen login openai sk-...` 可直接给 key；省略则弹输入框。
+              // `/media-gen login openai sk-...` 可直接给 key；省略则弹输入框。
               await saveOpenAiKey(options, ctx, rest.slice(1).join(" ").trim() || undefined)
               return
             }
-            ctx.ui.notify("Usage: /image-gen login <codex|grok|openai>", "warning")
+            ctx.ui.notify("Usage: /media-gen login <codex|grok|openai>", "warning")
             return
           }
           case "key": {
@@ -435,7 +435,9 @@ export function registerImageGenCommand(pi: ExtensionAPI, options: ImageGenComma
         await options.refreshModels?.(ctx)
       }
     },
-  })
+  }
+  pi.registerCommand("media-gen", command)
+  pi.registerCommand("image-gen", { ...command, description: "Alias for /media-gen" })
 }
 
 export { USAGE as IMAGE_GEN_USAGE }

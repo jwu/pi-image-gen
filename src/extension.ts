@@ -1,7 +1,7 @@
 /**
- * pi-image-gen：让 coding agent 通过 `image_gen` 工具生成图片。
+ * pi-media-gen：让 coding agent 通过 `image_gen` 工具生成图片。
  *
- * 工厂里只做注册，不启动任何进程、socket 或定时器 —— 长生命周期资源在真正需要时再创建。
+ * 工厂里迁移旧版文件并注册工具和命令，不启动任何进程、socket 或定时器 —— 长生命周期资源在真正需要时再创建。
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { CodexAuth } from "./auth/codex.ts"
@@ -14,6 +14,7 @@ import { openaiChannel } from "./channels/openai.ts"
 import type { Channel, ChannelDeps } from "./channels/types.ts"
 import { registerImageGenCommand } from "./commands.ts"
 import { defaultConfig, loadConfig, type ImageGenConfig } from "./config.ts"
+import { migrateLegacyFiles } from "./paths.ts"
 import { availableModels } from "./models.ts"
 import { registerImageGenTool } from "./tool.ts"
 
@@ -34,7 +35,8 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
-export default function imageGenExtension(pi: ExtensionAPI): void {
+export default async function mediaGenExtension(pi: ExtensionAPI): Promise<void> {
+  await migrateLegacyFiles()
   const store = new ImageGenAuthStore()
   const grokAuth = new GrokAuth({
     store,

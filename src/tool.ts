@@ -36,7 +36,7 @@ function stringEnum<T extends readonly string[]>(
 function description(models: readonly ImageModelDefinition[]): string {
   const list = models.length > 0
     ? models.map((model) => `- ${describeModel(model)}`).join("\n")
-    : "No models discovered yet. Run /image-gen to check available models and sign-in options."
+    : "No models discovered yet. Run /media-gen to check available models and sign-in options."
   return `Generate or edit images. Specify an exact provider/model ID and a prompt.
 Models are listed in preference order. Only pass the generation options listed for that model.
 ${list}

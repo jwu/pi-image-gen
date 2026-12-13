@@ -2,7 +2,7 @@
  * Grok（x.ai）的 OAuth2 device code 登录与刷新。
  *
  * 移植自 ai-canvas 的 `scripts/grok-image-probe.ts`，但去掉跨进程 attempt 文件那一层：
- * 登录只由本进程的 `/image-gen login grok` 触发，用一个内存 epoch 就足以处理取消与竞态。
+ * 登录只由本进程的 `/media-gen login grok` 触发，用一个内存 epoch 就足以处理取消与竞态。
  *
  * 两点安全约定照搬不变：
  * - `verification_uri` 必须在官方主机白名单内，防止上游把用户引到任意网址；
@@ -13,7 +13,7 @@ import { MAX_TOKEN_RESPONSE_BYTES, readLimitedBytes, withTimeout } from "../util
 import type { ImageGenAuthStore } from "./store.ts"
 
 export const GROK_PROVIDER_ID = "grok"
-export const GROK_LOGIN_HINT = "run /image-gen login grok"
+export const GROK_LOGIN_HINT = "run /media-gen login grok"
 
 const CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
 const SCOPE =
