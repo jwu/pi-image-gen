@@ -15,6 +15,23 @@ export async function getMagpieModels(deps: ChannelDeps, signal?: AbortSignal) {
   return await deps.modelRegistry?.getAvailableOfType("image", MAGPIE_PROVIDER, { signal }) ?? []
 }
 
+/** 图片和视频共用 Pi 注册的网关，认证与地址始终来自同一 provider。 */
+export async function magpieGateway(deps: ChannelDeps, signal: AbortSignal, modelBaseUrl?: string) {
+  const resolved = await deps.modelRegistry?.getProviderAuth(MAGPIE_PROVIDER).catch(() => undefined)
+  signal.throwIfAborted()
+  const auth = resolved?.auth
+  if (!auth) return undefined
+  const headers = new Headers()
+  for (const [key, value] of Object.entries(auth.headers ?? {})) {
+    if (value !== null) headers.set(key, value)
+  }
+  if (auth.apiKey) headers.set("Authorization", `Bearer ${auth.apiKey}`)
+  if (!headers.has("Authorization")) return undefined
+  const base = auth.baseUrl ?? modelBaseUrl ?? (await getMagpieModels(deps, signal))[0]?.baseUrl
+  signal.throwIfAborted()
+  return base ? { base: base.replace(/\/+$/, ""), headers } : undefined
+}
+
 async function generateViaGateway(
   api: "codex" | "xai",
   model: ImageModel<ImageApi>,
@@ -22,18 +39,10 @@ async function generateViaGateway(
   deps: ChannelDeps,
   signal: AbortSignal,
 ): Promise<GenerateOutput> {
-  const resolved = await deps.modelRegistry?.getProviderAuth(MAGPIE_PROVIDER).catch(() => undefined)
-  signal.throwIfAborted()
-  const auth = resolved?.auth
-  if (!auth) throw new ImageGenError(LOGIN_HINT)
-  const headers = new Headers()
-  for (const [key, value] of Object.entries(auth.headers ?? {})) {
-    if (value !== null) headers.set(key, value)
-  }
-  if (auth.apiKey) headers.set("Authorization", `Bearer ${auth.apiKey}`)
-  if (!headers.has("Authorization")) throw new ImageGenError(LOGIN_HINT)
+  const gateway = await magpieGateway(deps, signal, model.baseUrl)
+  if (!gateway) throw new ImageGenError(LOGIN_HINT)
+  const { base, headers } = gateway
   headers.set("Content-Type", "application/json")
-  const base = (auth.baseUrl ?? model.baseUrl).replace(/\/+$/, "")
   const route = api === "xai" ? "/magpie/native/xai/v1" : ""
   const refs = input.references.map((ref) => toDataUrl(ref.mimeType, ref.bytes))
   const endpoint = refs.length ? "edits" : "generations"

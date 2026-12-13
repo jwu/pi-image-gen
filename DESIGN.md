@@ -13,6 +13,82 @@
 - 两条路径均按参考图有无选择 `edits` 或 `generations`。其他 ID 使用 Pi 的 `generateImages()`，能力以注册输入为限。请求失败后不切换路径。
 - 保存后从图片头读取实际尺寸，结构化结果的 `sizes` 和 `paths` 一一对应。实际像素与明确请求不符时保留图片并提示。
 
+## 0.5.0 视频生成工具 `video_gen`
+
+`video_gen` 通过 Magpie 提交文生视频或单张首帧图生视频请求。上游异步执行，工具默认等待下载完成，已有任务可凭 ID 继续等待。跨会话任务列表、后台调度和视频编辑留待后续版本。用法见 [README](./README.md#视频生成)。
+
+### 已核实的网关行为
+
+本机 Magpie 0.1.6192 的 Pi 扩展提供 `magpie-images`，项目依赖的 Pi 1.6.0 `ModelTypeMap` 只含 `chat`、`image`、`classifier`。视频模型要向网关查询。使用本机扩展的网关地址与认证只读请求 `GET /v1/models?kind=video`，得到 HTTP 200，`data` 中有以下三项。
+
+| 网关返回的 `id` | 工具使用的 `model` |
+| --- | --- |
+| `xai/grok-imagine-video` | `magpie/xai/grok-imagine-video` |
+| `xai/grok-imagine-video-1.5` | `magpie/xai/grok-imagine-video-1.5` |
+| `xai/grok-imagine-video-1.5-lite` | `magpie/xai/grok-imagine-video-1.5-lite` |
+
+三项都声明 `kind: "video"`、输入 `text` 和 `image`、输出 `video`、端点 `openai-video`。这是一次本机目录快照。目录没有给出每款模型的时长、分辨率和首帧限制，也不能证明账户有生成额度。以下任务协议已对照同版本源码与上游测试，尚未提交真实生成任务。
+
+| 操作 | 请求路径（相对于已含 `/v1` 的 `baseUrl`） | 关键行为 |
+| --- | --- | --- |
+| [发现模型](https://github.com/yetone/magpie/blob/36452ae8ccefd9befb3b46e3a11c044bd8447e7e/internal/gateway/gateway.go#L2159-L2191) | `GET models?kind=video` | [按类型筛选](https://github.com/yetone/magpie/blob/36452ae8ccefd9befb3b46e3a11c044bd8447e7e/internal/gateway/gateway.go#L2401-L2435)，结果受网关凭据权限影响 |
+| [提交](https://github.com/yetone/magpie/blob/36452ae8ccefd9befb3b46e3a11c044bd8447e7e/internal/gateway/video.go#L508-L580) | `POST videos` | JSON 请求，返回网关的 `id`、`status`，通常为 `queued`。Magpie 负责[转换 xAI 参数](https://github.com/yetone/magpie/blob/36452ae8ccefd9befb3b46e3a11c044bd8447e7e/internal/gateway/video.go#L822-L848) |
+| [查询](https://github.com/yetone/magpie/blob/36452ae8ccefd9befb3b46e3a11c044bd8447e7e/internal/gateway/video.go#L1606-L1676) | `GET videos/{id}` | [状态](https://github.com/yetone/magpie/blob/36452ae8ccefd9befb3b46e3a11c044bd8447e7e/internal/gateway/video.go#L914-L971)为 `queued`、`in_progress`、`completed`、`failed`。可能返回 429 和 `Retry-After` |
+| [下载](https://github.com/yetone/magpie/blob/36452ae8ccefd9befb3b46e3a11c044bd8447e7e/internal/gateway/video.go#L1678-L1785) | `GET videos/{id}/content` | 成功返回二进制视频。未就绪和任务失败都可能返回 409，需查状态区分 |
+
+### 工具契约
+
+```ts
+// 新建任务，省略 firstFrame 即为文生视频
+video_gen({
+  model: "magpie/xai/grok-imagine-video",
+  prompt: "窗边的橘猫慢慢睁开眼睛，镜头固定",
+  firstFrame: "cat.png",
+  duration: 6,
+  size: "1280x720",
+  outputPath: "generated/cat.mp4"
+})
+
+// 继续已有任务，只查询和下载
+video_gen({ jobId: "<上次返回的网关 id>", outputPath: "generated/cat.mp4" })
+```
+
+| 参数 | 新建任务的规则 | 网关 JSON |
+| --- | --- | --- |
+| `model` | 必填，精确匹配当前可用目录，只剥掉首段 `magpie/` | `model: "xai/grok-imagine-video"` |
+| `prompt` | 必填，去空白后非空，最多 12,000 字符 | `prompt` |
+| `duration` | 可选，正整数秒。省略时交给模型决定，额外范围按模型验证 | `seconds: 6` |
+| `size` | 可选，首版仅提供 `1280x720`、`720x1280`，表示请求的比例和档位，实际像素以文件为准 | `size` |
+| `firstFrame` | 可选，单个本地 PNG/JPEG 路径，相对 `ctx.cwd` 解析，上限 20 MiB | `input_reference: { image_url: "data:image/…" }` |
+| `outputPath` | 可选，目录或 `.mp4` 文件，默认在 `config.outputDir` 下生成唯一文件名 | 仅本地使用 |
+
+两种入参互斥。传 `jobId` 时只允许另传 `outputPath`。续查不需要原图或提示词，也不要求原模型仍在目录中。将 ID 视为不透明的单个路径段，拒绝空值、`.`、`..`、路径分隔符和控制字符，编码后拼接到同一网关。禁止自动重新提交。
+
+首版按上表三个完整 ID 建立候选能力表，只开放实时目录和能力表中都有的模型。其他模型在 `/media-gen` 中标为尚未适配。发布前逐款核实文生视频、首帧和可选参数，未通过的组合从能力表移除。网关会按短边换算分辨率，基础款的 1080p 请求会被[降至 720p](https://github.com/yetone/magpie/blob/36452ae8ccefd9befb3b46e3a11c044bd8447e7e/internal/gateway/video.go#L651-L678)。首版在提交前拒绝未支持的尺寸、参数或模型。工具不切换模型或渠道。
+
+### 等待、恢复和保存
+
+1. 新建前检查参数、首帧和输出路径。每次新建最多发一次 POST。收到 ID 后立即通过 `onUpdate` 显示它，后续只在状态或进度变化时更新。若提交超时且未收到 ID，提示任务可能已受理，避免重复计费。
+2. 根据提交响应或续查结果处理状态。`queued` 和 `in_progress` 每 3 秒查询一次。查询遇到 429 时按 `Retry-After` 等待，缺失时从 3 秒起指数退避至 30 秒。等待和请求共用可取消的总时限，单次请求另受 `config.timeoutMs` 限制。`failed`、未知状态、ID 不匹配立即停止，错误使用固定文案，保留已知 `jobId`。
+3. 每次调用最多等待 10 分钟。到期仍在排队或生成时，返回 `status: "pending"`、`jobId` 和续查示例。用户中止时停止本地请求、计时器和写入。[该版本的网关路由](https://github.com/yetone/magpie/blob/36452ae8ccefd9befb3b46e3a11c044bd8447e7e/internal/gateway/gateway.go#L1477-L1482)没有远端取消接口，上游任务可能继续计费。
+4. `completed` 后从网关 `/content` 流式下载，禁用重定向，不访问响应体内的第三方链接。遇到 409 回查一次状态，仍为 `completed` 则报告下载失败，保留 ID 供续查。只接受 MP4，检查响应类型及文件头，按声明长度和实际读入量限制为 512 MiB。写到目标目录下权限 `0600` 的临时文件，完整校验后以不覆盖已有文件的方式提交，失败或中止清理临时文件。
+5. 文件落盘后才返回 `status: "completed"`。文本显示绝对路径，`details` 与 `structuredContent` 同步返回 `{ status, jobId, provider: "magpie", model, paths: [绝对路径], bytes }`，`model` 使用完整 ID，续查时若网关未提供则省略。工具结果不内联视频、凭据或上游原始响应。
+
+### 接入现有代码
+
+- `src/channels/magpie.ts` 中提取网关地址和请求头解析，沿用 `getProviderAuth("magpie-images")`，地址优先用 `auth.baseUrl`，其次用该 provider 注册的模型地址。缺少认证或地址时明确提示配置 Pi 的 Magpie 连接，不猜端口。首版因此依赖 `magpie-images` 注册，单独启用视频但没有这个 provider 的环境暂无法接入。
+- `src/video/magpie.ts` 负责目录、能力、请求转换和响应校验。`src/video/runner.ts` 负责等待、续查和下载调度。`src/video/file.ts` 检查文件头和长度，用同目录硬链接发布完整文件。图片和视频共用 `src/util/concurrency.ts` 的并发限制。复用 `src/util/image.ts`、`src/util/limits.ts` 和可注入的 `fetch`、`sleep`、时钟。单独处理 429 响应头和视频流，避免经过图片 JSON 解析器。
+- `src/video/tool.ts` 定义参数、进度与结构化结果。在 `src/extension.ts` 的 `session_start` 和 `/media-gen` 刷新时独立查询视频目录，发现请求限时 3 秒。首次发现可用模型时注册工具，后续目录清空时已注册工具仅允许续查。重载后若没有可用模型，需恢复连接和模型目录才能再次使用工具。每次新建前重新核对目录，发现失败时禁止提交。命令状态区分无连接、查询失败、无适配模型，并与工具共享同一份刷新结果。视频发现失败不影响图片工具，保留 `/image-gen` 别名和现有图片配置。
+
+### 0.5.0 验收
+
+自动化用例见 `tests/video.test.ts`、`tests/video-file.test.ts` 与 `scripts/smoke.ts`。另外用本地 HTTP 服务模拟网关，Node 下载的 1280×720 H.264 测试文件与原文件逐字节一致，FFmpeg 可完整解码。真实 xAI 生成及计费尚未验证。
+
+- 用模拟网关覆盖上表三个 ID、空目录、混入图片模型、权限失败和目录变化。确认工具枚举、命令显示和执行校验一致，缺少视频能力时 `image_gen` 仍可工作。
+- 对照 Magpie 的[提交、轮询、下载和首帧测试](https://github.com/yetone/magpie/blob/36452ae8ccefd9befb3b46e3a11c044bd8447e7e/internal/gateway/video_test.go#L320-L431)断言请求路径、请求体、认证、进度和输出。用模拟时钟覆盖 429、超时与取消，断言新建只 POST 一次，续查零 POST。
+- 覆盖失败、过期、未知状态、409、非视频响应、超限、中断和目标文件冲突。检查无残留临时文件、无凭据泄漏、无错误成功提示。运行 `npm run verify` 回归图片功能。
+- 发布前用有额度的测试账户逐款验证拟开放的参数，检查成片可播放、时长和尺寸符合预期，记录模型与网关版本。仅通过模型发现或模拟测试的能力不能标为已实测。
+
 ## 历史设计记录
 
 以下是初始直连设计和迭代记录。当前接口、路由和凭据来源以上文及 README 为准。

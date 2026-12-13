@@ -1,5 +1,5 @@
 /**
- * 冒烟验证：用 pi **真实的扩展加载器**加载本插件，确认模块能被 jiti 解析、`image_gen` 注册成功。
+ * 冒烟验证：用 pi **真实的扩展加载器**加载本插件，确认模块能被 jiti 解析、图片和视频工具按模型注册。
  *
  * 用临时目录与模拟模型验证发现、登录和退出，不发送网络请求。
  *
@@ -94,10 +94,30 @@ if (typeof imageGen?.getArgumentCompletions !== "function") {
   process.exit(1)
 }
 
+const originalFetch = globalThis.fetch
 try {
   const extension = result.extensions[0]!
+  const videoId = "xai/grok-imagine-video"
+  let videos = false
+  let status = ""
+  let discoveryCalls = 0
+  globalThis.fetch = (async (url, init) => {
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer mock-token")
+    if (String(url).endsWith("/models?kind=video")) {
+      discoveryCalls++
+      return Response.json({ data: videos ? [{ id: videoId, kind: "video", modalities: { input: ["text", "image"] } }] : [] })
+    }
+    if (String(url).endsWith("/videos")) {
+      assert.deepEqual(JSON.parse(String(init?.body)), { model: videoId, prompt: "smoke" })
+      return Response.json({ id: "video_smoke", status: "completed" })
+    }
+    if (String(url).endsWith("/videos/video_smoke/content")) {
+      return new Response(Buffer.from("000000186674797069736f6d0000020069736f6d6d703432", "hex"), { headers: { "content-type": "video/mp4" } })
+    }
+    throw new Error("Unexpected smoke request")
+  }) as typeof fetch
   const ctx = {
-    ui: { notify: () => {} },
+    ui: { notify: (message: string) => { status = message } },
     modelRegistry: {
       getAvailableOfType: async () => [{ id: "codex/example", input: ["text"], baseUrl: "https://gateway.example.test/v1" }],
       getProviderAuth: async () => ({ auth: { apiKey: "mock-token" } }),
@@ -125,8 +145,22 @@ try {
   }]
   await command.handler("", ctx)
   assert.match(tool().description, /magpie\/codex\/gpt-image-2 .*resolution=auto\|1k\|2k\|4k/)
-  const originalFetch = globalThis.fetch
-  try {
+  assert(!extension.tools.has("video_gen"))
+  videos = true
+  const before = discoveryCalls
+  await command.handler("status", ctx)
+  assert.equal(discoveryCalls, before + 1)
+  assert(status.includes("magpie/" + videoId))
+  const video = extension.tools.get("video_gen")!.definition
+  assert.deepEqual(video.parameters.properties.model.enum, ["magpie/" + videoId])
+  await video.execute("smoke-video", {
+    model: "magpie/" + videoId, prompt: "smoke", outputPath: "clip.mp4",
+  }, undefined, undefined, { ...ctx, cwd: temp })
+  assert.equal((await readFile(join(temp, "clip.mp4"))).length, 24)
+  videos = false
+  await command.handler("", ctx)
+  assert(!("model" in extension.tools.get("video_gen")!.definition.parameters.properties))
+  {
     let body: unknown
     globalThis.fetch = (async (_url, init) => {
       body = JSON.parse(String(init?.body))
@@ -138,10 +172,9 @@ try {
     assert.deepEqual(body, { model: "codex/gpt-image-2", prompt: "smoke", n: 1, size: "3840x2160", response_format: "b64_json" })
     assert.deepEqual(result.structuredContent.sizes, ["1x1"])
     assert.match(result.structuredContent.warnings[0]!, /3840x2160.*1x1/)
-  } finally {
-    globalThis.fetch = originalFetch
   }
-  console.log("✓ Pi loading, migration, command aliases, Tab completion, model discovery and mocked Magpie generation passed.")
+  console.log("✓ Pi loading, migration, aliases, completion, model discovery and mocked image/video generation passed.")
 } finally {
+  globalThis.fetch = originalFetch
   await rm(temp, { recursive: true, force: true })
 }

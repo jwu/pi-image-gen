@@ -1,7 +1,7 @@
 {
   "name": "@johnnywu/pi-media-gen",
-  "version": "0.4.0",
-  "description": "Media generation for the Pi coding agent. Generate and edit images with Magpie, Codex, Grok or OpenAI.",
+  "version": "0.5.0",
+  "description": "Generate videos with Magpie and generate or edit images with Magpie, Codex, Grok or OpenAI in Pi.",
   "type": "module",
   "license": "MIT",
   "author": "Johnny Wu",
@@ -13,6 +13,7 @@
     "pi-package",
     "pi",
     "image-generation",
+    "video-generation",
     "magpie",
     "codex",
     "grok",

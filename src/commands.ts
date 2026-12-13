@@ -11,7 +11,8 @@ import { GrokAuth } from "./auth/grok.ts"
 import type { ImageGenAuthStore } from "./auth/store.ts"
 import type { Channel, ChannelDeps, ProviderId } from "./channels/types.ts"
 import { PROVIDER_IDS } from "./channels/types.ts"
-import { availableModels, describeModel, recommendationOrder } from "./models.ts"
+import { availableModels, describeModel, recommendationOrder, type ImageModelDefinition } from "./models.ts"
+import { describeVideoModel, type VideoCatalog } from "./video/magpie.ts"
 import { OPENAI_KEY_SOURCE_LABELS, detectOpenAiKeySource } from "./channels/openai.ts"
 import { loadConfig, resolveConfigPath, updateConfig, type ImageGenConfig } from "./config.ts"
 import { ImageGenError } from "./util/errors.ts"
@@ -25,7 +26,7 @@ export interface ImageGenCommandOptions {
   createDeps: (ctx: ExtensionContext, config: ImageGenConfig) => ChannelDeps
   /** 打开授权链接。测试注入假实现，避免真去启动浏览器。 */
   openBrowser?: (url: string) => boolean
-  refreshModels?: (ctx: ExtensionContext) => Promise<void>
+  refreshModels?: (ctx: ExtensionContext) => Promise<{ images: ImageModelDefinition[]; videos: VideoCatalog } | void>
 }
 
 const USAGE = [
@@ -122,10 +123,18 @@ async function statusText(options: ImageGenCommandOptions, ctx: ExtensionContext
   }
 
   const deps = options.createDeps(ctx, config)
-  const models = await availableModels(options.channels, deps, config)
+  const snapshot = await options.refreshModels?.(ctx)
+  const models = snapshot?.images ?? await availableModels(options.channels, deps, config)
   const lines = ["Available image models (in preference order):"]
   if (models.length === 0) lines.push("- none")
   for (const model of models) lines.push(`- ${describeModel(model)}`)
+  if (snapshot) {
+    const { models, unsupported, error } = snapshot.videos
+    lines.push("Available video models (Magpie):")
+    if (!models.length) lines.push(`- ${error ?? "no supported video models"}`)
+    for (const model of models) lines.push(`- ${describeVideoModel(model)}`)
+    for (const id of unsupported) lines.push(`- ${id} (not supported yet)`)
+  }
   lines.push("Image channels:")
 
   for (const channel of options.channels) {
@@ -378,7 +387,7 @@ async function setDefault(
 
 export function registerImageGenCommand(pi: ExtensionAPI, options: ImageGenCommandOptions): void {
   const command: Parameters<ExtensionAPI["registerCommand"]>[1] = {
-    description: "Manage image generation channels (status / sign-in / credentials / default)",
+    description: "Show image and video models and manage image channels",
     getArgumentCompletions: completeImageGenArguments,
     handler: async (args, ctx) => {
       const parts = args.trim().split(/\s+/).filter((part) => part.length > 0)
@@ -432,7 +441,7 @@ export function registerImageGenCommand(pi: ExtensionAPI, options: ImageGenComma
       } catch (error) {
         ctx.ui.notify(error instanceof ImageGenError ? error.message : "Command failed.", "error")
       } finally {
-        await options.refreshModels?.(ctx)
+        if (subcommand && subcommand !== "status") await options.refreshModels?.(ctx)
       }
     },
   }

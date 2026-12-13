@@ -1,8 +1,8 @@
 # pi-media-gen
 
-Pi 的媒体生成扩展。当前提供 `image_gen` 工具，支持文生图和参考图编辑。
+Pi 的媒体生成扩展。`image_gen` 支持文生图和参考图编辑。`video_gen` 通过 Magpie 生成视频，支持文字描述和单张首帧图片，输出本地 MP4。
 
-默认优先推荐 Magpie。每次调用都用完整的 `provider/model` 指定接入方式和模型。
+默认优先推荐 Magpie。新建任务时用完整的 `provider/model` 指定接入方式和模型。下表列出图片通道，视频配置见[视频生成](#视频生成)。
 
 | 通道     | 上游                                    | 凭据                                                    |
 | -------- | --------------------------------------- | ------------------------------------------------------- |
@@ -29,7 +29,7 @@ pi -e /path/to/pi-media-gen
 装好后：
 
 - 让 agent 生成图片。每次调用 `image_gen` 都要传 `prompt` 和具体的 `model`。
-- `/media-gen` 查看可用模型、每个模型的参数和通道状态。
+- `/media-gen` 查看可用的图片和视频模型、每个模型的参数和通道状态。发现支持的视频模型后，Pi 会注册 `video_gen`。
 
 ## 从 pi-image-gen 升级
 
@@ -67,6 +67,38 @@ image_gen({ model: "codex/gpt-image-2", prompt: "窗边的橘猫", size: "1536x1
 ```
 
 **旧调用迁移**  原先的 `{ provider: "magpie", model: "codex/gpt-image-2" }` 改为 `{ model: "magpie/codex/gpt-image-2" }`。单独使用 `codex/gpt-image-2` 将走插件的 Codex 直连登录。独立的 `provider` 入参和不带渠道前缀的模型名都会被拒绝。
+
+## 视频生成
+
+在 Magpie 中配置可生成视频的 xAI 账户，并将 Magpie Images 接入 Pi。重载 Pi 后用 `/media-gen` 查看 `Available video models (Magpie)`。扩展使用 Pi 注册的 `magpie-images` 连接，通过网关的 `GET /v1/models?kind=video` 刷新视频目录。`/media-gen login grok` 只配置直连图片服务。
+
+0.5.0 识别 `magpie/xai/grok-imagine-video`、`magpie/xai/grok-imagine-video-1.5` 和 `magpie/xai/grok-imagine-video-1.5-lite`。工具只列出当前网关返回的适配模型。模型出现在目录中不代表账户有额度。各款模型的时长、尺寸与首帧组合仍需实机验证，提交任务可能产生费用。
+
+```js
+// 文生视频，使用模型默认时长和尺寸
+video_gen({ model: "magpie/xai/grok-imagine-video", prompt: "镜头沿湖面缓慢前进，晨雾逐渐散开" })
+
+// 图生视频，仅用于列出 firstFrame 的模型
+video_gen({
+  model: "magpie/xai/grok-imagine-video",
+  prompt: "橘猫慢慢睁开眼睛，镜头固定",
+  firstFrame: "cat.png",
+  duration: 6,
+  size: "1280x720",
+  outputPath: "generated/cat.mp4"
+})
+```
+
+新建时必填 `model` 和 `prompt`（最多 12,000 字符）。可选的 `duration` 为正整数秒，`size` 可选 `1280x720` 或 `720x1280`，实际时长和像素由上游决定。`firstFrame` 接受一张本地 PNG 或 JPEG，最大 20 MiB。相对路径从当前工作目录解析。
+
+工具会显示任务 ID 和进度，每次最多等待 10 分钟。若返回 `status: "pending"`，用返回的 `jobId` 继续查询。续查只能另传 `outputPath`，不会重新生成。用户中止仅停止本地等待或下载，上游任务可能继续运行并计费。提交超时且没有拿到 ID 时，先在 Magpie 核对任务，避免重复扣费。
+
+```js
+// 用实际任务 ID 替换示例值
+video_gen({ jobId: "video_xai.example.123.abc", outputPath: "generated/cat.mp4" })
+```
+
+下载成功后，`status` 为 `completed`，`paths[0]` 是文件的绝对路径，`bytes` 是文件大小。默认保存到 `generated/`，可用 `outputDir` 修改。`outputPath` 接受目录或新的 `.mp4` 文件名。视频最大 512 MiB，使用同目录临时文件和硬链接防止覆盖已有文件。若目标文件系统不支持硬链接，可凭 ID 改到支持硬链接的目录续查下载。
 
 ## 直连登录
 
@@ -136,7 +168,7 @@ image_gen({ model: "codex/gpt-image-2", prompt: "窗边的橘猫", size: "1536x1
 
 参数与模型不匹配时，插件会在本地报错并列出兼容的已配置模型。请求失败不会自动换渠道或模型。
 
-## 工具参数
+## 图片工具参数
 
 | 参数          | 说明                                                                 |
 | ------------- | -------------------------------------------------------------------- |
@@ -157,7 +189,7 @@ image_gen({ model: "codex/gpt-image-2", prompt: "窗边的橘猫", size: "1536x1
 
 ## 终端渲染
 
-工具卡片支持折叠 / 展开，两种交互共用同一个状态：
+图片工具卡片支持折叠和展开，两种交互共用同一个状态。
 
 - **键盘**：`ctrl+o`（`app.tools.expand`）切换所有工具卡片，与 `read` / `grep` 的行为一致。
 - **鼠标**：fullscreen 模式下点击卡片，单独展开或收起这一张。
@@ -182,7 +214,7 @@ image_gen({ model: "codex/gpt-image-2", prompt: "窗边的橘猫", size: "1536x1
 ```
 
 `defaultProvider` 和 `providerOrder` 仅调整列表的推荐顺序，内置顺序为 `magpie → codex → grok → openai`。
-旧配置中的 `models` 可以为每个直连通道额外登记一个上游模型 ID，例如 `"models": { "openai": "vendor/my-model" }` 会增加 `openai/vendor/my-model`，沿用 OpenAI 兼容通道的参数校验。Magpie 模型由 Pi 发现。
+旧配置中的 `models` 可以为每个直连通道额外登记一个上游模型 ID，例如 `"models": { "openai": "vendor/my-model" }` 会增加 `openai/vendor/my-model`，沿用 OpenAI 兼容通道的参数校验。Magpie 图片模型由 Pi 发现，视频模型通过同一连接从网关读取。`timeoutMs` 限制单次网关请求，`maxConcurrent` 限制同时执行的图片和视频调用总数。
 
 常用环境变量：
 
@@ -234,9 +266,9 @@ pi 用 `undici.EnvHttpProxyAgent` 装了**全局 HTTP dispatcher**，所以只�
 
 - 直连渠道的凭据来自插件自己的 `<agent-dir>/media-gen/auth.json`（目录 `0700`、文件 `0600`、跨进程锁 +
   原子写），以及可选的 `OPENAI_API_KEY` 环境变量。任何提示、日志、工具结果都不回显凭据正文。
-- Magpie 的模型与认证由 Pi 的模型注册表解析。直连渠道通过 `/media-gen` 单独管理凭据。
-- **只接受上游返回的 base64 图片**。上游若只给 `url`，一律拒绝 —— 不下载任意 URL。
-- **不自动重试、不自动降级、不自动换通道**。失败就是失败，避免重复计费。
+- Magpie 网关地址和认证来自 Pi 的模型注册表。直连渠道通过 `/media-gen` 单独管理凭据。
+- 图片仅接受 base64 响应。视频只从同一网关下载 MP4，拒绝重定向和上游返回的第三方下载链接。
+- **不自动重新提交生成任务，不自动降级或换通道**。视频查询遇到限流会等待后继续，优先遵循网关的 `Retry-After`。
 - 有并发闸门（默认同时 2 个任务），超出直接报错。
 - 错误只映射成本地固定文案，上游原文不外泄；`code` / `requestId` / `upstreamMs` 会照实回显，便于排查。
 

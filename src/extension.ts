@@ -1,5 +1,5 @@
 /**
- * pi-media-gen：让 coding agent 通过 `image_gen` 工具生成图片。
+ * pi-media-gen：让 coding agent 通过 `image_gen` 和 `video_gen` 生成图片和视频。
  *
  * 工厂里迁移旧版文件并注册工具和命令，不启动任何进程、socket 或定时器 —— 长生命周期资源在真正需要时再创建。
  */
@@ -17,6 +17,8 @@ import { defaultConfig, loadConfig, type ImageGenConfig } from "./config.ts"
 import { migrateLegacyFiles } from "./paths.ts"
 import { availableModels } from "./models.ts"
 import { registerImageGenTool } from "./tool.ts"
+import { discoverVideos } from "./video/magpie.ts"
+import { registerVideoGenTool } from "./video/tool.ts"
 
 /** 设备码轮询之类的等待用；`signal` 触发时立即拒绝。 */
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -25,7 +27,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener("abort", onAbort)
       resolve()
     }, ms)
-    timer.unref?.()
+    // 非交互会话等待视频轮询时，计时器可能是唯一的活动句柄。
     const onAbort = () => {
       clearTimeout(timer)
       reject(new Error("aborted"))
@@ -66,12 +68,19 @@ export default async function mediaGenExtension(pi: ExtensionAPI): Promise<void>
   const options = { channels, store, createDeps }
   registerImageGenTool(pi, options)
   // session_start 时其它扩展已经完成了 provider 注册。
+  let videoRegistered = false
   const refreshModels = async (ctx: ExtensionContext) => {
     const config = await loadConfig().catch(() => defaultConfig())
-    const models = await availableModels(channels, createDeps(ctx, config), config)
-    registerImageGenTool(pi, options, models)
+    const deps = createDeps(ctx, config)
+    const [images, videos] = await Promise.all([availableModels(channels, deps, config), discoverVideos(deps)])
+    registerImageGenTool(pi, options, images)
+    if (videos.models.length || videoRegistered) {
+      registerVideoGenTool(pi, createDeps, videos.models)
+      videoRegistered = true
+    }
+    return { images, videos }
   }
-  pi.on("session_start", (_event, ctx) => refreshModels(ctx))
+  pi.on("session_start", async (_event, ctx) => { await refreshModels(ctx) })
   registerImageGenCommand(pi, { ...options, grokAuth, codexAuth, refreshModels })
 }
 
