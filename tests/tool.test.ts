@@ -105,11 +105,11 @@ describe("image_gen schema", () => {
     expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "  " })).toBe(false)
   })
 
-  test("model 使用完整路径，拒绝旧的 provider 和裸模型名", () => {
-    for (const model of ["magpie/codex/gpt-image-2", "codex/gpt-image-2", "grok/grok-imagine-image", "openai/gpt-image-2"]) {
+  test("model 接受完整路径和短名，拒绝旧的 provider 和非法路径", () => {
+    for (const model of ["gpt-image-2", "magpie/codex/gpt-image-2", "codex/gpt-image-2", "grok/grok-imagine-image", "openai/gpt-image-2"]) {
       expect(Value.Check(ImageGenParameters, { prompt: "hi", model })).toBe(true)
     }
-    for (const model of ["gpt-image-2", "codex/", "magpie//id", "invalid/id"]) {
+    for (const model of ["bad name", "codex/", "magpie//id", "invalid/id"]) {
       expect(Value.Check(ImageGenParameters, { prompt: "hi", model })).toBe(false)
     }
     expect(Value.Check(ImageGenParameters, { prompt: "hi", model: "codex/gpt-image-2", provider: "magpie" })).toBe(false)

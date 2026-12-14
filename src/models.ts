@@ -57,11 +57,41 @@ export async function availableModels(
   return groups.flat()
 }
 
+export function shortName(id: string): string {
+  return id.slice(id.lastIndexOf("/") + 1)
+}
+
+/** Full IDs always win. A saved channel is pinned even when that account goes offline. */
+export function selectedId(name: string, models: readonly ImageModelDefinition[], config: Pick<ImageGenConfig, "modelChannels">): string {
+  if (name.includes("/")) return name
+  const channels = config.modelChannels
+  if (channels && Object.hasOwn(channels, name)) return `${channels[name]}/${name}`
+  return models.find(m => shortName(m.id) === name)?.id ?? name
+}
+
+export function selectionSummary(models: readonly ImageModelDefinition[], config: Pick<ImageGenConfig, "modelChannels" | "defaultModel">): string[] {
+  const lines: string[] = []
+  const show = (name: string) => {
+    const id = selectedId(name, models, config)
+    return models.some(m => m.id === id) ? id : `${id} (unavailable)`
+  }
+  if (config.defaultModel) lines.push(`Default image model: ${show(config.defaultModel)}`)
+  const names = new Set([...models.map(m => shortName(m.id)), ...Object.keys(config.modelChannels ?? {})])
+  for (const name of names) {
+    if (Object.hasOwn(config.modelChannels ?? {}, name) || models.filter(m => shortName(m.id) === name).length > 1) {
+      lines.push(`${name} → ${show(name)}`)
+    }
+  }
+  return lines
+}
+
 export function resolveModel(
   id: string,
   models: readonly ImageModelDefinition[],
   channels: readonly Channel[],
+  config: Pick<ImageGenConfig, "modelChannels"> = {},
 ): ImageModelDefinition {
+  id = selectedId(id, models, config)
   const model = models.find((candidate) => candidate.id === id)
   if (model) return model
   const provider = id.split("/", 1)[0]

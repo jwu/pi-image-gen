@@ -4,7 +4,7 @@
 
 ## Magpie 接入
 
-当前版本把 `magpie` 放在内置优先级首位。`image_gen` 通过 Pi 的模型注册表发现 `magpie-images` 的可用模型，通过 `getProviderAuth("magpie-images")` 获取网关认证。所有请求都要通过 `model` 指定完整的 `provider/model`。`src/models.ts` 汇总直连和 Magpie 模型并按 `defaultProvider`、`providerOrder` 排列。工具枚举、命令状态和执行校验共用这份目录，运行时按完整 ID 精确匹配。当前调用格式与能力见 [README](./README.md#首选-magpie)。
+当前版本把 `magpie` 放在内置优先级首位。`image_gen` 通过 Pi 的模型注册表发现 `magpie-images` 的可用模型，通过 `getProviderAuth("magpie-images")` 获取网关认证。图片请求省略 `model` 时使用 `defaultModel`，未配置时仍需指定模型。短名先按 `modelChannels` 解析到指定路径，未指定偏好时取当前推荐顺序中第一个同名条目。完整 ID 直接指定渠道。`src/models.ts` 汇总直连和 Magpie 模型并按 `defaultProvider`、`providerOrder` 排列。工具枚举、命令状态和执行校验共用这份目录，运行时按完整 ID 精确匹配。当前调用格式与能力见 [README](./README.md#首选-magpie)。
 
 `src/channels/magpie-params.ts` 对照 [Magpie 0.1.6192 的尺寸换算](https://github.com/yetone/magpie/blob/36452ae8ccefd9befb3b46e3a11c044bd8447e7e/internal/gateway/draw_tier.go#L161-L196) 和 [xAI REST 契约](https://api.x.ai/api-docs/openapi.json) 定义模型能力。`magpie.ts` 按注册的模型 ID 精确选择请求方式。
 

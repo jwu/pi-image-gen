@@ -84,7 +84,7 @@ export default async function mediaGenExtension(pi: ExtensionAPI): Promise<void>
     const previous = routeWarnings(routes)
     routes = nextRoutes
     const images = await availableModels(channels, createDeps(ctx, config), config)
-    registerImageGenTool(pi, options, images, warnings)
+    registerImageGenTool(pi, options, images, warnings, config)
     for (const warning of warnings) {
       if (!previous.includes(warning)) ctx.ui.notify(warning, "warning")
     }

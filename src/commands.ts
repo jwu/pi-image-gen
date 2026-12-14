@@ -11,7 +11,7 @@ import { GrokAuth } from "./auth/grok.ts"
 import type { ImageGenAuthStore } from "./auth/store.ts"
 import type { Channel, ChannelDeps, ProviderId } from "./channels/types.ts"
 import { PROVIDER_IDS } from "./channels/types.ts"
-import { availableModels, describeModel, recommendationOrder, type ImageModelDefinition } from "./models.ts"
+import { availableModels, describeModel, recommendationOrder, selectionSummary, shortName, type ImageModelDefinition } from "./models.ts"
 import { describeVideoModel, type VideoCatalog } from "./video/magpie.ts"
 import { OPENAI_KEY_SOURCE_LABELS, detectOpenAiKeySource } from "./channels/openai.ts"
 import { loadConfig, resolveConfigPath, updateConfig, type ImageGenConfig } from "./config.ts"
@@ -35,6 +35,8 @@ const USAGE = [
   "  /media-gen login [codex|grok|openai]  sign in / save a key (prompts when omitted)",
   "  /media-gen logout [codex|grok|openai] remove stored credentials (prompts when omitted)",
   `  /media-gen default [channel]          show this channel first (${PROVIDER_IDS.join(" / ")})`,
+  "  /media-gen model [name|full-id|clear] set or clear the default image model",
+  "  /media-gen prefer [full-id|clear name] choose the channel for a short name",
   "  /media-gen key [sk-...]               shortcut for `login openai`",
 ].join("\n")
 
@@ -58,7 +60,9 @@ const SUBCOMMANDS: readonly Completion[] = [
   { value: "login", label: "login", description: "Sign in to Codex or Grok" },
   { value: "key", label: "key", description: "Save an OpenAI API key" },
   { value: "logout", label: "logout", description: "Remove a stored credential" },
-  { value: "default", label: "default", description: "Show a channel first in model recommendations" },
+  { value: "default", label: "default", description: "Prioritize a channel for short names" },
+  { value: "model", label: "model", description: "Choose the default image model" },
+  { value: "prefer", label: "prefer", description: "Choose a channel for one image model" },
 ]
 
 const LOGIN_TARGETS: readonly Completion[] = [
@@ -127,6 +131,7 @@ async function statusText(options: ImageGenCommandOptions, ctx: ExtensionContext
   const models = snapshot?.images ?? await availableModels(options.channels, deps, config)
   const lines = ["Available image models (in preference order):"]
   for (const warning of snapshot?.warnings ?? []) lines.push(`Warning: ${warning}`)
+  lines.push(...selectionSummary(models, config))
   if (models.length === 0) lines.push("- none")
   for (const model of models) lines.push(`- ${describeModel(model)}`)
   if (snapshot) {
@@ -358,6 +363,38 @@ async function logout(
   }
 }
 
+async function setModelPreference(
+  options: ImageGenCommandOptions, ctx: ExtensionCommandContext, command: "model" | "prefer", args: string[],
+) {
+  const config = await loadConfig()
+  const preferences = { ...config.modelChannels }
+  const models = await availableModels(options.channels, options.createDeps(ctx, config), config)
+  const ids = models.map(m => m.id)
+  const choices = command === "model"
+    ? [...new Set(ids.map(shortName)), ...ids, "clear"]
+    : [...ids, ...Object.keys(preferences).map(name => `clear ${name}`)]
+  let choice = args.join(" ")
+  if (!choice && ctx.hasUI && choices.length) {
+    choice = await ctx.ui.select(command === "model" ? "Default image model (short names follow channel preferences)" : "Preferred channel for a model", choices) ?? ""
+    if (!choice) return
+  }
+  if (!choices.includes(choice)) {
+    ctx.ui.notify(`Invalid selection. Use /media-gen ${command} to choose from available models.\n${USAGE}`, "warning")
+    return
+  }
+  if (command === "model") {
+    await updateConfig({ defaultModel: choice === "clear" ? undefined : choice })
+    ctx.ui.notify(choice === "clear" ? "Default image model cleared." : `Default image model: ${choice}`, "info")
+  } else {
+    const clear = choice.startsWith("clear ")
+    const name = clear ? choice.slice(6) : shortName(choice)
+    if (clear) delete preferences[name]
+    const modelChannels = clear ? preferences : { ...preferences, [name]: choice.slice(0, choice.lastIndexOf("/")) }
+    await updateConfig({ modelChannels })
+    ctx.ui.notify(clear ? `Channel preference cleared for ${name}.` : `${name} → ${choice}`, "info")
+  }
+}
+
 async function setDefault(
   options: ImageGenCommandOptions,
   ctx: ExtensionCommandContext,
@@ -431,6 +468,10 @@ export function registerImageGenCommand(pi: ExtensionAPI, options: ImageGenComma
             await logout(options, ctx, rest[0])
             return
           }
+          case "model":
+          case "prefer":
+            await setModelPreference(options, ctx, subcommand, rest)
+            return
           case "default": {
             await setDefault(options, ctx, rest[0])
             return

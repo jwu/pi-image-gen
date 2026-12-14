@@ -39,7 +39,7 @@ export interface GenerationRequest extends Pick<GenerateInput,
   mask?: string
   markup?: string
   prompt: string
-  model: string
+  model?: string
   n?: number
   size?: string
   quality?: Quality
@@ -162,15 +162,16 @@ export interface RunGenerationOptions {
 
 export async function runGeneration(options: RunGenerationOptions): Promise<GenerationResult> {
   const { request, cwd, config, channels, deps, signal } = options
-  const id = typeof request.model === "string" ? request.model.trim() : ""
+  const requested = request.model === undefined ? config.defaultModel : request.model
+  const id = typeof requested === "string" ? requested.trim() : ""
   if (!id) throw new ImageGenError("model is required. Use provider/model, e.g. magpie/codex/gpt-image-2.")
   if ("provider" in request) throw new ImageGenError("Put the provider in model (provider/model) and remove the separate provider field.")
-  if (!id.includes("/") || id.endsWith("/")) throw new ImageGenError("Use a complete provider/model ID, e.g. magpie/codex/gpt-image-2.")
+  if (id.endsWith("/")) throw new ImageGenError("Use a complete provider/model ID, e.g. magpie/codex/gpt-image-2.")
 
   return withSlot(config.maxConcurrent, async () => {
     const models = await availableModels(channels, deps, config, signal)
     if (signal?.aborted) throw new ImageGenError("The request was cancelled.")
-    const model = resolveModel(id, models, channels)
+    const model = resolveModel(id, models, channels, config)
     const { channel } = model
     const references = []
     if (request.references !== undefined && request.reference_images !== undefined) {

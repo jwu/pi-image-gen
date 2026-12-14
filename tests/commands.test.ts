@@ -430,7 +430,7 @@ describe("completeImageGenArguments（Tab 补全）", () => {
     (completeImageGenArguments(text) ?? []).map((item) => item.value)
 
   test("空输入列出全部子命令", () => {
-    expect(values("")).toEqual(["status", "login", "key", "logout", "default"])
+    expect(values("")).toEqual(["status", "login", "key", "logout", "default", "model", "prefer"])
   })
 
   test("按前缀筛子命令，无匹配时返回 null", () => {

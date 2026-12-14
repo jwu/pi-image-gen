@@ -13,6 +13,8 @@ import { PROVIDER_IDS, type ProviderId } from "./channels/types.ts"
 export interface ImageGenConfig {
   /** 优先展示该通道的模型。 */
   defaultProvider?: ProviderId
+  defaultModel?: string
+  modelChannels?: Record<string, string>
   /** 模型的推荐顺序，排在 `defaultProvider` 之后。 */
   providerOrder?: ProviderId[]
   /** 相对 cwd 的输出目录。 */
@@ -65,6 +67,8 @@ export function parseConfig(value: unknown, path: string): ImageGenConfig {
 
   const known = new Set([
     "defaultProvider",
+    "defaultModel",
+    "modelChannels",
     "providerOrder",
     "outputDir",
     "timeoutMs",
@@ -77,6 +81,28 @@ export function parseConfig(value: unknown, path: string): ImageGenConfig {
     if (!known.has(key)) throw new ImageGenError(`config.json has an unknown field: ${key}`)
   }
 
+  const validName = (name: string) => /^[^/\s]+$/.test(name)
+  const validChannel = (path: string) => {
+    const [provider, ...segments] = path.split("/")
+    return PROVIDER_IDS.some(id => id === provider) && segments.every(validName)
+  }
+  const model = value["defaultModel"]
+  if (model !== undefined) {
+    if (typeof model !== "string" || !(validName(model) || (model.includes("/") && validChannel(model)))) {
+      throw new ImageGenError("config.json: defaultModel must be a short model name or full model ID.")
+    }
+    config.defaultModel = model
+  }
+  const preferences = value["modelChannels"]
+  if (preferences !== undefined) {
+    if (!isRecord(preferences)) throw new ImageGenError("config.json: modelChannels must be an object.")
+    for (const [name, channel] of Object.entries(preferences)) {
+      if (!validName(name) || typeof channel !== "string" || !validChannel(channel)) {
+        throw new ImageGenError("config.json: modelChannels must map short names to channel paths such as magpie/codex.")
+      }
+    }
+    config.modelChannels = { ...preferences } as Record<string, string>
+  }
   if (value["defaultProvider"] !== undefined) {
     config.defaultProvider = parseProviderId(value["defaultProvider"], "defaultProvider")
   }
@@ -171,7 +197,7 @@ export async function updateConfig(
   const env = options.env ?? process.env
   const path = options.path ?? resolveConfigPath(env)
   const current = await loadConfig({ env, path })
-  const next: ImageGenConfig = { ...current, ...patch }
+  const next = parseConfig({ ...current, ...patch }, path)
   await writeJsonAtomically(path, next)
   return next
 }

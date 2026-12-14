@@ -34,7 +34,7 @@ const { loadExtensions } = (await import(loaderPath)) as {
         execute: (id: string, params: unknown, signal: undefined, update: undefined, ctx: unknown) => Promise<{
           structuredContent: { paths: string[]; sizes: string[]; warnings: string[] }
         }>
-        parameters: { properties: { model: { enum?: string[] } } }
+        parameters: { required?: string[]; properties: { model: { enum?: string[] } } }
       } }>
       handlers: Map<string, Array<(event: unknown, ctx: unknown) => Promise<void>>>
       commands: Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>
@@ -133,7 +133,7 @@ try {
     },
   }
   const tool = () => extension.tools.get("image_gen")!.definition
-  const models = () => tool().parameters.properties.model.enum
+  const models = () => tool().parameters.properties.model.enum?.filter(id => id.includes('/'))
   for (const handler of extension.handlers.get("session_start") ?? []) {
     await handler({ type: "session_start", reason: "startup" }, ctx)
   }
@@ -170,6 +170,16 @@ try {
   await command.handler("", ctx)
   assert(!("model" in extension.tools.get("video_gen")!.definition.parameters.properties))
   {
+    assert(tool().parameters.required?.includes("model"))
+    ctx.modelRegistry.getAvailableOfType = async () => ["openai/gpt-image-2", "codex/gpt-image-2"].map(id => ({
+      id, input: ["text"], baseUrl: "https://gateway.example.test/v1",
+    }))
+    nativeStatus = 200
+    await command.handler("prefer magpie/codex/gpt-image-2", ctx)
+    await command.handler("model gpt-image-2", ctx)
+    assert(!tool().parameters.required?.includes("model"))
+    assert(tool().parameters.properties.model.enum?.includes("gpt-image-2"))
+    assert.match(tool().description, /Default image model: magpie\/codex\/gpt-image-2/)
     const originalFetchForDiscovery = globalThis.fetch
     let body: unknown
     globalThis.fetch = (async (_url, init) => {
@@ -177,16 +187,24 @@ try {
       return Response.json({ data: [{ b64_json: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }] })
     }) as typeof fetch
     const result = await tool().execute("smoke", {
-      prompt: "smoke", model: "magpie/codex/gpt-image-2", size: "16:9", resolution: "4K", returnImage: false,
+      prompt: "smoke", size: "16:9", resolution: "4K", returnImage: false,
     }, undefined, undefined, { ...ctx, cwd: temp })
     assert.deepEqual(body, { model: "codex/gpt-image-2", prompt: "smoke", n: 1, size: "3840x2160", response_format: "b64_json" })
     assert.deepEqual(result.structuredContent.sizes, ["1x1"])
     assert.match(result.structuredContent.warnings[0]!, /3840x2160.*1x1/)
+    nativeStatus = 403
     const openai = "openai/gpt-image-2"
     ctx.modelRegistry.getAvailableOfType = async () => [{ id: openai, input: ["text", "image"], baseUrl: "https://gateway.example.test/v1" }]
     globalThis.fetch = originalFetchForDiscovery
     await command.handler("status", ctx)
     assert.match(tool().description, /magpie\/openai\/gpt-image-2 .*mask.*outputFormat/)
+    assert.match(status, /magpie\/codex\/gpt-image-2 \(unavailable\)/)
+    await command.handler("prefer clear gpt-image-2", ctx)
+    assert.match(tool().description, /Default image model: magpie\/openai\/gpt-image-2/)
+    await command.handler("model clear", ctx)
+    assert(tool().parameters.required?.includes("model"))
+    assert(!tool().description.includes("Default image model:"))
+    await command.handler("status", ctx)
     assert(!tool().description.includes("partialImages"))
     assert.match(tool().description, /Warning: Magpie OpenAI native forwarding check failed .*403/)
     assert.match(status, /Standard Images selected/)

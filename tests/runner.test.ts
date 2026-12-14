@@ -94,6 +94,34 @@ describe("runGeneration", () => {
     expect(checkedChannel).toBe(false)
   })
 
+  test("短名按模型偏好选择渠道，完整 ID 覆盖偏好，省略时使用默认模型", async () => {
+    const cwd = await workspace()
+    const config = parseConfig({
+      defaultProvider: "codex", defaultModel: "gpt-image-2", modelChannels: { "gpt-image-2": "openai" },
+    }, "config.json")
+    const base = { cwd, config, channels: [outputChannel("codex"), outputChannel("openai")], deps: makeDeps() }
+    const run = (model?: string) => runGeneration({ ...base, request: { prompt: "cat", model } })
+    expect((await run()).model).toBe("openai/gpt-image-2")
+    expect((await run("codex/gpt-image-2")).model).toBe("codex/gpt-image-2")
+    config.defaultModel = "codex/gpt-image-2"
+    expect((await run()).model).toBe("codex/gpt-image-2")
+    expect((await run("gpt-image-2")).model).toBe("openai/gpt-image-2")
+    config.modelChannels = { "gpt-image-2": "magpie/openai" }
+    await expect(run("gpt-image-2")).rejects.toThrow("magpie/openai/gpt-image-2 is unavailable")
+    config.modelChannels = {}
+    expect((await run("gpt-image-2")).model).toBe("codex/gpt-image-2")
+    await expect(run(" ")).rejects.toThrow("model is required")
+  })
+
+  test("拒绝无效的默认模型和渠道路径", () => {
+    for (const defaultModel of ["", " ", "unknown/model", "magpie//model", "codex/", 1]) {
+      expect(() => parseConfig({ defaultModel }, "config.json")).toThrow("defaultModel")
+    }
+    for (const modelChannels of [[], { "bad/name": "grok" }, { name: "magpie/" }, { name: "unknown" }, { name: 2 }]) {
+      expect(() => parseConfig({ modelChannels }, "config.json")).toThrow("modelChannels")
+    }
+  })
+
   test("默认落盘到 <cwd>/generated，权限 0600", async () => {
     const cwd = await workspace()
     const result = await runGeneration({

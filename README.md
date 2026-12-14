@@ -2,7 +2,7 @@
 
 Pi 的媒体生成扩展。`image_gen` 支持文生图和参考图编辑。`video_gen` 通过 Magpie 生成视频，支持文字描述和单张首帧图片，输出本地 MP4。
 
-默认优先推荐 Magpie。新建任务时用完整的 `provider/model` 指定接入方式和模型。下表列出图片通道，视频配置见[视频生成](#视频生成)。
+默认优先推荐 Magpie。图片生成支持默认模型、同名模型的渠道偏好和完整 ID。下表列出图片通道，视频配置见[视频生成](#视频生成)。
 
 | 通道     | 上游                                    | 凭据                                                    |
 | -------- | --------------------------------------- | ------------------------------------------------------- |
@@ -28,7 +28,7 @@ pi -e /path/to/pi-media-gen
 
 装好后：
 
-- 让 agent 生成图片。每次调用 `image_gen` 都要传 `prompt` 和具体的 `model`。
+- 让 agent 生成图片。每次调用 `image_gen` 都要传 `prompt`，设置默认图片模型后可省略 `model`。
 - `/media-gen` 查看可用的图片和视频模型、每个模型的参数和通道状态。发现支持的视频模型后，Pi 会注册 `video_gen`。
 
 ## 从 pi-image-gen 升级
@@ -47,7 +47,7 @@ pi install npm:@johnnywu/pi-media-gen
 ## 首选 Magpie
 
 在 Magpie 的 Settings → Images 启用图片模型，并将它们接入 Pi。重载 Pi 后，`/media-gen` 会列出可用的 Magpie 模型。
-工具的 `model` 字段包含渠道前缀。第一个 `/` 后面的内容是上游的完整模型 ID。Agent 能在工具说明中看到可选模型及参数，模型枚举会在会话启动、重载和执行 `/media-gen` 命令后刷新。
+完整的 `model` 字段包含渠道前缀。第一个 `/` 后面的内容是上游的完整模型 ID。Agent 能在工具说明中看到可选模型及参数，模型枚举会在会话启动、重载和执行 `/media-gen` 命令后刷新。
 
 ```js
 // 按 Magpie 的写法指定比例和档位，换算后请求 3840x2160
@@ -66,7 +66,29 @@ image_gen({ model: "magpie/xai/grok-imagine-image", prompt: "画成水彩", refe
 image_gen({ model: "codex/gpt-image-2", prompt: "窗边的橘猫", size: "1536x1024", quality: "high" })
 ```
 
-**旧调用迁移**  原先的 `{ provider: "magpie", model: "codex/gpt-image-2" }` 改为 `{ model: "magpie/codex/gpt-image-2" }`。单独使用 `codex/gpt-image-2` 将走插件的 Codex 直连登录。独立的 `provider` 入参和不带渠道前缀的模型名都会被拒绝。
+**旧调用迁移**  原先的 `{ provider: "magpie", model: "codex/gpt-image-2" }` 改为 `{ model: "magpie/codex/gpt-image-2" }`。单独使用 `codex/gpt-image-2` 将走插件的 Codex 直连登录。独立的 `provider` 入参仍会被拒绝。
+
+### 选择默认图片模型和渠道
+
+运行 `/media-gen prefer` 可以从可用的完整 ID 中选择同名模型的渠道。运行 `/media-gen model` 可以选择默认模型。两个命令也支持直接传入参数。
+
+```text
+/media-gen prefer magpie/codex/gpt-image-2
+/media-gen model gpt-image-2
+```
+
+这样只传提示词或指定 `gpt-image-2` 都会使用 Magpie 的 Codex 订阅。如果这次想走 OpenAI API，可以明确传入 `magpie/openai/gpt-image-2`，不会改写偏好。
+
+```js
+image_gen({ prompt: "窗边的橘猫" })
+image_gen({ prompt: "窗边的橘猫", model: "gpt-image-2" })
+image_gen({ prompt: "窗边的橘猫", model: "magpie/openai/gpt-image-2" })
+```
+
+- 完整 ID 固定渠道。默认模型也可以使用完整 ID，例如 `/media-gen model magpie/openai/gpt-image-2`。
+- 短名取完整 ID 的最后一段。优先使用该名称保存的渠道，其次按全局渠道顺序选取第一个可用的同名模型。同一渠道内沿用目录顺序。
+- 已保存的具体渠道或指定的完整 ID 不可用时，插件会报错。用 `/media-gen` 查看实际选择，或用 `/media-gen prefer clear gpt-image-2` 清除该名称的偏好。
+- `/media-gen model clear` 恢复必须传入模型的行为。以上设置仅对图片生效。
 
 ## 视频生成
 
@@ -197,7 +219,7 @@ OpenAI 直连和 Magpie 的 OpenAI 原生转发支持 `stream`、`partialImages`
 | 参数          | 说明                                                                 |
 | ------------- | -------------------------------------------------------------------- |
 | `prompt`      | 必填，1–12000 字                                                      |
-| `model`       | 必填，完整的 `provider/model`，例如 `magpie/codex/gpt-image-2` |
+| `model`       | 短名或完整 ID，配置 `defaultModel` 后可省略 |
 | `n`           | 生成几张                                                              |
 | `size`        | `auto` 或 `1024x1024`（单边 ≤3840、16 的倍数、比例 1:3–3:1）。已适配的 Magpie 模型还可在这里写比例或档位           |
 | `quality`     | `auto` / `low` / `medium` / `high` / `xhigh` / `max`                  |
@@ -235,7 +257,9 @@ OpenAI 直连和 Magpie 的 OpenAI 原生转发支持 `stream`、`partialImages`
 
 ```jsonc
 {
-  "defaultProvider": "magpie",             // 优先展示该渠道的模型
+  "defaultModel": "gpt-image-2",
+  "modelChannels": { "gpt-image-2": "magpie/codex" },
+  "defaultProvider": "magpie",             // 同名模型未单独配置时优先使用该渠道
   "providerOrder": ["codex", "grok", "openai"], // 其余通道的推荐顺序
   "outputDir": "generated",                // 相对 cwd
   "timeoutMs": 180000,
@@ -244,7 +268,7 @@ OpenAI 直连和 Magpie 的 OpenAI 原生转发支持 `stream`、`partialImages`
 }
 ```
 
-`defaultProvider` 和 `providerOrder` 仅调整列表的推荐顺序，内置顺序为 `magpie → codex → grok → openai`。
+`defaultProvider` 和 `providerOrder` 控制列表和未单独指定渠道的短名选择顺序，内置顺序为 `magpie → codex → grok → openai`。
 旧配置中的 `models` 可以为每个直连通道额外登记一个上游模型 ID，例如 `"models": { "openai": "vendor/my-model" }` 会增加 `openai/vendor/my-model`，沿用 OpenAI 兼容通道的参数校验。Magpie 图片模型由 Pi 发现，视频模型通过同一连接从网关读取。`timeoutMs` 限制单次网关请求，`maxConcurrent` 限制同时执行的图片和视频调用总数。
 
 常用环境变量：
@@ -269,7 +293,9 @@ OpenAI 直连和 Magpie 的 OpenAI 原生转发支持 `stream`、`partialImages`
 | `/media-gen key [sk-...]`       | `login openai` 的快捷方式     |
 | `/media-gen logout`             | 列出已存凭据供选择删除        |
 | `/media-gen logout <codex\|grok\|openai>` | 直接删除指定凭据   |
-| `/media-gen default [通道]`     | 优先展示所选通道的模型        |
+| `/media-gen default [通道]`     | 调整全局渠道优先级 |
+| `/media-gen model [短名或完整 ID]` | 选择默认图片模型，传 `clear` 清除 |
+| `/media-gen prefer [完整 ID]` | 为同名图片模型选择渠道，传 `clear 短名` 清除 |
 
 `/media-gen` 支持 Tab 补全：输入 `/media-gen ` 后按 Tab 列出子命令，`login` / `logout` / `default`
 后面继续按 Tab 会列出通道名。（`key` 后面是自由输入，不补全。）

@@ -1,6 +1,6 @@
 {
   "name": "@johnnywu/pi-media-gen",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Generate videos with Magpie and generate or edit images with Magpie, Codex, Grok or OpenAI in Pi.",
   "type": "module",
   "license": "MIT",

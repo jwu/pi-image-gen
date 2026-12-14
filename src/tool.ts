@@ -9,7 +9,7 @@ import type { JsonObject, JsonValue } from "@earendil-works/pi-ai"
 import { Text } from "@earendil-works/pi-tui"
 import { Type, type Static } from "typebox"
 import { PROVIDER_IDS, type Channel, type ChannelDeps } from "./channels/types.ts"
-import { describeModel, type ImageModelDefinition } from "./models.ts"
+import { describeModel, selectionSummary, shortName, type ImageModelDefinition } from "./models.ts"
 import { runGeneration, type GenerationResult } from "./runner.ts"
 import { loadConfig, type ImageGenConfig } from "./config.ts"
 import { detectImageMime } from "./util/image.ts"
@@ -34,11 +34,14 @@ function stringEnum<T extends readonly string[]>(
   return Type.Unsafe<T[number]>({ type: "string", enum: [...values], ...options })
 }
 
-function description(models: readonly ImageModelDefinition[], warnings: readonly string[]): string {
+type Preferences = Pick<ImageGenConfig, "defaultModel" | "modelChannels">
+
+function description(models: readonly ImageModelDefinition[], warnings: readonly string[], config: Preferences): string {
   const list = models.length > 0
     ? models.map((model) => `- ${describeModel(model)}`).join("\n")
     : "No models discovered yet. Run /media-gen to check available models and sign-in options."
-  return `Generate or edit images. Specify an exact provider/model ID and a prompt.
+  return `Generate or edit images. ${config.defaultModel ? "Omit model unless the user chooses one." : "Choose a model."} Use the short name for the preferred channel or a full ID to override it.
+${selectionSummary(models, config).join("\n")}
 Models are listed in preference order. Only pass the generation options listed for that model.
 ${list}${warnings.map(w => `\nWarning: ${w}`).join("")}
 
@@ -46,7 +49,13 @@ All models accept outputPath and returnImage. Images are saved under ./generated
 An unavailable model or unsupported option fails without switching models or channels.`
 }
 
-function parametersFor(models: readonly ImageModelDefinition[]) {
+function parametersFor(models: readonly ImageModelDefinition[], config: Preferences = {}) {
+  const ids = models.map(model => model.id)
+  const model = Type.String({
+    pattern: `^(?:(${PROVIDER_IDS.join("|")})/(?:[^/\\s]+/)*)?[^/\\s]+$`,
+    ...(ids.length ? { enum: [...new Set([...ids, ...ids.map(shortName)])] } : {}),
+    description: "Short model name or exact channel/model ID, e.g. magpie/codex/gpt-image-2.",
+  })
   return Type.Object(
     {
       prompt: Type.String({
@@ -54,11 +63,7 @@ function parametersFor(models: readonly ImageModelDefinition[]) {
         maxLength: 12_000,
         description: "What to draw. Be specific about subject, style, composition, and lighting.",
       }),
-      model: Type.String({
-        pattern: `^(${PROVIDER_IDS.join("|")})/[^/\\s]+(?:/[^/\\s]+)*$`,
-        ...(models.length > 0 ? { enum: models.map((model) => model.id) } : {}),
-        description: "Complete provider/model ID including the channel prefix, e.g. magpie/codex/gpt-image-2.",
-      }),
+      model: config.defaultModel ? Type.Optional(model) : model,
       n: Type.Optional(
         Type.Integer({
           minimum: 1,
@@ -357,14 +362,15 @@ export function registerImageGenTool(
   options: ImageGenToolOptions,
   models: readonly ImageModelDefinition[] = [],
   warnings: readonly string[] = [],
+  config: Preferences = {},
 ): void {
   pi.registerTool({
     name: "image_gen",
     label: "Generate Image",
-    description: description(models, warnings),
+    description: description(models, warnings, config),
     promptSnippet:
-      "Generate an image with an explicitly selected image model and optional reference images.",
-    parameters: parametersFor(models),
+      "Generate or edit images using the configured model and channel preferences.",
+    parameters: parametersFor(models, config),
     outputSchema: DetailsSchema,
     // 通道内有并发闸门，同批调用串行执行。
     executionMode: "sequential",
