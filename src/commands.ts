@@ -26,7 +26,7 @@ export interface ImageGenCommandOptions {
   createDeps: (ctx: ExtensionContext, config: ImageGenConfig) => ChannelDeps
   /** 打开授权链接。测试注入假实现，避免真去启动浏览器。 */
   openBrowser?: (url: string) => boolean
-  refreshModels?: (ctx: ExtensionContext) => Promise<{ images: ImageModelDefinition[]; videos: VideoCatalog } | void>
+  refreshModels?: (ctx: ExtensionContext) => Promise<{ images: ImageModelDefinition[]; videos: VideoCatalog; warnings?: string[] } | void>
 }
 
 const USAGE = [
@@ -126,6 +126,7 @@ async function statusText(options: ImageGenCommandOptions, ctx: ExtensionContext
   const snapshot = await options.refreshModels?.(ctx)
   const models = snapshot?.images ?? await availableModels(options.channels, deps, config)
   const lines = ["Available image models (in preference order):"]
+  for (const warning of snapshot?.warnings ?? []) lines.push(`Warning: ${warning}`)
   if (models.length === 0) lines.push("- none")
   for (const model of models) lines.push(`- ${describeModel(model)}`)
   if (snapshot) {

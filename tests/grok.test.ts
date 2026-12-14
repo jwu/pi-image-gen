@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { buildGrokBody, grokChannel, GROK_BASE_URL } from "../src/channels/grok.ts"
 import type { GenerateInput } from "../src/channels/types.ts"
+import { availableModels, describeModel } from "../src/models.ts"
+import { defaultConfig } from "../src/config.ts"
+import { assertCapabilities } from "../src/channels/capabilities.ts"
+import { encodeImage } from "../src/util/encode.ts"
+import { detectImageMime } from "../src/util/image.ts"
 import { ImageGenAuthStore } from "../src/auth/store.ts"
 import type { ReferenceImage } from "../src/util/image.ts"
 import { jsonBody, jsonResponse, makeDeps, PNG_BYTES, pngBase64, stubFetch, temporaryAuthPath } from "./helpers.ts"
@@ -108,17 +113,41 @@ describe("grokChannel", () => {
     await expect(grokChannel.generate(input(), deps)).rejects.toThrow(/safety system/)
   })
 
-  test("能力：不支持 size/background，也不接受 WebP 参考图", () => {
+  test("能力：不支持 size/background，支持 WebP 参考图", () => {
+    expect(grokChannel.capabilities.aspectRatios).toContain("16:9")
     expect(grokChannel.capabilities).toMatchObject({
       maxImages: 10,
       maxReferenceImages: 5,
       qualities: ["auto", "low", "medium"],
       supportsSize: false,
       supportsBackground: false,
-      aspectRatios: expect.arrayContaining(["16:9"]),
       resolutions: ["1k", "1.5k", "2k"],
-      supportsWebpReferences: false,
+      supportsWebpReferences: true,
     })
+  })
+
+  test("按版本声明画质、保留单图比例并转发匿名标识", async () => {
+    const { fetch } = stubFetch(() => jsonResponse({ data: [] }))
+    const models = await availableModels([grokChannel], await grokDeps(fetch), defaultConfig())
+    const modern = models.find(m => m.modelId.endsWith("2.0"))!
+    const legacy = models.find(m => m !== modern)!
+    expect(describeModel(modern)).toContain("quality=auto|low|medium")
+    expect(describeModel(legacy)).not.toContain("quality=")
+    expect(() => assertCapabilities(legacy, input({ quality: "low" }), models)).toThrow(/quality/)
+    expect(() => assertCapabilities(modern, input({ references: [reference()], aspectRatio: "1:1" }), models)).toThrow(/Omit aspectRatio/)
+    const body = buildGrokBody(input({ model: legacy.modelId, safetyIdentifier: "anon" }))
+    expect(body).not.toHaveProperty("quality")
+    expect(body.user).toBe("anon")
+  })
+
+  test("WebP 参考图在本地转换，输出可编码为 PNG、JPEG、WebP", async () => {
+    const original = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64")
+    const webp = await encodeImage(original, "webp", 70)
+    expect(detectImageMime(webp)).toBe("image/webp")
+    expect(detectImageMime(await encodeImage(webp, "jpeg", 0))).toBe("image/jpeg")
+    const { fetch, calls } = stubFetch(() => jsonResponse({ data: [{ b64_json: pngBase64() }] }))
+    await grokChannel.generate(input({ references: [{ ...reference(), mimeType: "image/webp", bytes: webp }] }), await grokDeps(fetch))
+    expect((jsonBody(calls[0]?.init).image as { url: string }).url).toStartWith("data:image/png;base64,")
   })
 
   test("上游 401 映射成凭据提示", async () => {

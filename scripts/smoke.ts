@@ -32,7 +32,7 @@ const { loadExtensions } = (await import(loaderPath)) as {
       tools: Map<string, { definition: {
         description: string
         execute: (id: string, params: unknown, signal: undefined, update: undefined, ctx: unknown) => Promise<{
-          structuredContent: { sizes: string[]; warnings: string[] }
+          structuredContent: { paths: string[]; sizes: string[]; warnings: string[] }
         }>
         parameters: { properties: { model: { enum?: string[] } } }
       } }>
@@ -101,8 +101,14 @@ try {
   let videos = false
   let status = ""
   let discoveryCalls = 0
+  let nativeStatus = 403
+  const notices: string[] = []
   globalThis.fetch = (async (url, init) => {
     assert.equal(new Headers(init?.headers).get("authorization"), "Bearer mock-token")
+    if (String(url).endsWith("/native/openai/v1/models")) {
+      assert.equal(init?.method, "GET")
+      return Response.json(nativeStatus === 200 ? { data: [{ id: "gpt-image-2" }] } : { error: "sensitive" }, { status: nativeStatus })
+    }
     if (String(url).endsWith("/models?kind=video")) {
       discoveryCalls++
       return Response.json({ data: videos ? [{ id: videoId, kind: "video", modalities: { input: ["text", "image"] } }] : [] })
@@ -117,7 +123,10 @@ try {
     throw new Error("Unexpected smoke request")
   }) as typeof fetch
   const ctx = {
-    ui: { notify: (message: string) => { status = message } },
+    ui: { notify: (message: string, kind: string) => {
+      status = message
+      if (kind === "warning") notices.push(message)
+    } },
     modelRegistry: {
       getAvailableOfType: async () => [{ id: "codex/example", input: ["text"], baseUrl: "https://gateway.example.test/v1" }],
       getProviderAuth: async () => ({ auth: { apiKey: "mock-token" } }),
@@ -161,6 +170,7 @@ try {
   await command.handler("", ctx)
   assert(!("model" in extension.tools.get("video_gen")!.definition.parameters.properties))
   {
+    const originalFetchForDiscovery = globalThis.fetch
     let body: unknown
     globalThis.fetch = (async (_url, init) => {
       body = JSON.parse(String(init?.body))
@@ -172,6 +182,37 @@ try {
     assert.deepEqual(body, { model: "codex/gpt-image-2", prompt: "smoke", n: 1, size: "3840x2160", response_format: "b64_json" })
     assert.deepEqual(result.structuredContent.sizes, ["1x1"])
     assert.match(result.structuredContent.warnings[0]!, /3840x2160.*1x1/)
+    const openai = "openai/gpt-image-2"
+    ctx.modelRegistry.getAvailableOfType = async () => [{ id: openai, input: ["text", "image"], baseUrl: "https://gateway.example.test/v1" }]
+    globalThis.fetch = originalFetchForDiscovery
+    await command.handler("status", ctx)
+    assert.match(tool().description, /magpie\/openai\/gpt-image-2 .*mask.*outputFormat/)
+    assert(!tool().description.includes("partialImages"))
+    assert.match(tool().description, /Warning: Magpie OpenAI native forwarding check failed .*403/)
+    assert.match(status, /Standard Images selected/)
+    assert(!status.includes("sensitive"))
+    await command.handler("status", ctx)
+    assert.equal(notices.filter(n => n.includes("native forwarding")).length, 1)
+    globalThis.fetch = (async (url, init) => {
+      assert.equal(String(url), "https://gateway.example.test/v1/images/edits")
+      body = JSON.parse(String(init?.body))
+      return Response.json({ data: [{ b64_json: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }] })
+    }) as typeof fetch
+    await writeFile(join(temp, "mask.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==", "base64"))
+    const edit = await tool().execute("smoke-edit", {
+      model: `magpie/${openai}`, prompt: "edit", references: [result.structuredContent.paths[0]], mask: "mask.png",
+      quality: "high", outputFormat: "webp", outputCompression: 70, returnImage: false,
+    }, undefined, undefined, { ...ctx, cwd: temp })
+    assert.equal((body as { output_format: string }).output_format, "png")
+    assert.match(edit.structuredContent.paths[0]!, /\.webp$/)
+    assert(edit.structuredContent.warnings.some(w => w.includes("HTTP 403")))
+    globalThis.fetch = originalFetchForDiscovery
+    nativeStatus = 200
+    await command.handler("status", ctx)
+    assert.match(tool().description, /partialImages/)
+    assert(!tool().description.includes("check failed"))
+    assert(!status.includes("check failed"))
+    assert.equal((await readFile(edit.structuredContent.paths[0]!)).toString("ascii", 8, 12), "WEBP")
   }
   console.log("✓ Pi loading, migration, aliases, completion, model discovery and mocked image/video generation passed.")
 } finally {

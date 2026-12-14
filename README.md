@@ -140,14 +140,38 @@ video_gen({ jobId: "video_xai.example.123.abc", outputPath: "generated/cat.mp4" 
 | --- | --- | --- | --- |
 | `magpie/codex/gpt-image-2` | 1–4 | 精确像素，或比例配合 `1K`、`2K`、`4K` | `quality` 到 `high`，`background`，最多 5 张参考图 |
 | `magpie/xai/grok-imagine-image` | 1–10 | 枚举比例，`1K`、`1.5K`、`2K` | 最多 5 张参考图 |
-| `magpie/xai/grok-imagine-image-2.0` | 1–10 | 同上 | 最多 5 张参考图 |
+| `magpie/openai/gpt-image-2` 和 `-2026-04-21` 快照 | 1–4 | 精确像素或比例加档位 | 最多 16 张参考图，支持 `mask`、`background`、`quality` 到 `high` |
+| `magpie/openai/gpt-image-2.5-{flare,sunburst}` 和 `-2026-09-08` 快照 | 1–4 | 同上 | 另支持 `markup`、`quality` 到 `max` |
+| `magpie/openai/gpt-image-2.6-{flare,sunburst}` | 1–4 | 同上 | 支持 `mask`、`markup`、`complexity`，`quality` 到 `high` |
+| `magpie/xai/grok-imagine-image-2.0` | 1–10 | 枚举比例，`1K`、`1.5K`、`2K` | 最多 5 张参考图，`quality` 可选 `auto`、`low`、`medium` |
 | 其他 Magpie 模型 | 1 | 模型默认 | Pi 声明图片输入时最多 5 张 PNG 或 JPEG |
 
-这三个已适配的模型可用 PNG、JPEG、WebP 参考图，单张最多 20 MiB，合计最多 40 MiB。表中张数是请求上限。Codex 订阅可能少返回，xAI 编辑接口的实际张数上限也取决于上游。`/media-gen` 会列出当前可用的模型和支持的参数值。
+上表已适配的 Codex、OpenAI 和 xAI 模型可用 PNG、JPEG、WebP 参考图，单张最多 20 MiB，合计最多 40 MiB。表中张数是请求上限。Codex 订阅可能少返回，xAI 编辑接口的实际张数上限也取决于上游。`/media-gen` 会列出当前可用的模型和支持的参数值。
 
 - **Codex** 通过 Magpie 标准 Images 接口生成和编辑。指定像素时单独使用 `size`。比例可写在 `size` 或 `aspectRatio`，范围为 1:3 至 3:1。只给比例时按 1K 换算，只给档位时按正方形换算。插件按 Magpie 0.1.6192 的规则计算像素，4K 的 16:9 为 3840×2160，正方形为 2880×2880。省略尺寸和档位或指定 `resolution: "auto"` 时交给上游决定。插件不读取 Magpie MCP 的默认分辨率设置。
-- **xAI** 需要在 Magpie 中配置支持原生转发的 xAI API Key，按该账号计费。单图编辑不能指定比例，多图编辑和文生图可指定。REST 接口未声明 `quality` 和 `background`，插件会拒绝这两个参数。
-- 两条路径都从 Pi 取得 Magpie 网关地址和认证。网关失败时直接报错，插件不会改用直连凭据或换模型。其他 Magpie 模型继续通过 Pi 的图片适配器调用。
+- **xAI** 需要在 Magpie 中配置支持原生转发的 xAI API Key，按该账号计费。两个 Grok 模型单图编辑都沿用原图比例，多图编辑和文生图可指定比例。仅 Image 2.0 可指定画质。xAI 未提供 OpenAI 风格的遮罩、背景、审核强度或流式预览选项。
+- **OpenAI** 优先走 Magpie 原生转发，自动探测失败时使用表中的标准 Images 路由，编辑使用 `/images/edits`。即使在 Magpie 中把聊天模型设为 `Select none`，也可以通过媒体密钥使用这条路径。插件按已适配的完整 ID 提供编辑参数，网关目录中的图片输入声明可能不完整。具体可用性取决于上游账户。
+- 所有 Magpie 路径都从 Pi 取得网关地址和认证。请求失败时直接报错，插件不会改用直连凭据或换模型。其他 Magpie 模型继续通过 Pi 的图片适配器调用。
+
+### OpenAI 编辑和预览
+
+```js
+image_gen({ model: "magpie/openai/gpt-image-2", prompt: "将遮罩内的杯子换成白瓷杯", references: ["desk.png"], mask: "mask.png", quality: "high", outputFormat: "webp", outputCompression: 85 })
+image_gen({ model: "magpie/xai/grok-imagine-image-2.0", prompt: "雨中的阳台", quality: "medium", outputFormat: "jpeg", outputCompression: 90 })
+image_gen({ model: "openai/gpt-image-2", prompt: "雨中的阳台", stream: true, partialImages: 2 })
+```
+
+OpenAI 直连和 Magpie 的 OpenAI 原生转发支持 `stream`、`partialImages`、`moderation`、`safetyIdentifier` 以及最多 10 张输出。预览通过 Pi 进度事件显示，实际预览数可能少于请求值。只有最终图片会落盘。`returnImage: false` 也会关闭预览图片。
+
+### 原生转发与警告
+
+会话启动、重载或执行 `/media-gen` 时，插件只为已适配且已注册的 OpenAI 和 xAI 图像模型读取各自的 `/magpie/native/{provider}/v1/models`。每个提供商探测一次，超时为 3.5 秒。探测不生成图片，也不能确认具体模型额度或编辑权限。
+
+探测失败时，Pi 显示包含原因和受限功能的警告。同一故障不会反复弹出。命令状态、agent 工具说明和相关生成结果的 `warnings` 也会显示警告。OpenAI 降至标准 Images 接口，xAI 降至 Pi 注册的基础图片接口，仅支持单张默认参数，参考图取决于注册信息。恢复权限后执行 `/media-gen` 重新探测。实际生成失败不会自动重试或换路由。
+
+`media-gen/config.json` 中省略 `magpieOpenAiNative` 即为自动模式。`false` 固定标准接口并跳过 OpenAI 探测，`true` 强制原生转发，探测失败时仍有警告。`Select none` 会阻止 OpenAI 原生访问，隐私过滤也可能拒绝 multipart 编辑。
+
+`outputFormat` 控制编码，`outputPath` 只决定保存位置。Grok 和 Codex 的格式与压缩由本地 `sharp` 处理。Magpie 标准 OpenAI 接口在指定压缩率时先请求 PNG，再本地编码为 JPEG 或 WebP。直连和原生 OpenAI 接口直接接收压缩参数。本地编码失败时保留原图并返回警告，编码质量 `0` 在本地按 `1` 处理。
 
 ## 直连通道能力对照
 
@@ -158,12 +182,12 @@ video_gen({ jobId: "video_xai.example.123.abc", outputPath: "generated/cat.mp4" 
 | 单次张数 `n`           | 仅 1         | 1–10         | 1–10          |
 | 参考图                 | ≤ 5          | ≤ 5          | ≤ 16          |
 | `size`                 | ✅           | —            | ✅            |
-| `quality`              | 到 `high`    | 到 `medium`  | 全部          |
+| `quality`              | 到 `high`    | 仅 2.0，到 `medium` | GPT Image 2 到 `high` |
 | `background`           | ✅           | —            | ✅            |
 | `moderation`           | —（不发）    | —（不发）    | ✅（默认 low）|
 | `aspectRatio`          | —            | ✅           | —             |
 | `resolution`           | —            | ✅           | —             |
-| WebP 参考图            | ✅           | ❌（自己转） | ✅            |
+| WebP 参考图            | ✅           | 本地转 PNG | ✅            |
 | 计费                   | 订阅额度     | 订阅额度     | **按量付费**  |
 
 参数与模型不匹配时，插件会在本地报错并列出兼容的已配置模型。请求失败不会自动换渠道或模型。
@@ -178,7 +202,14 @@ video_gen({ jobId: "video_xai.example.123.abc", outputPath: "generated/cat.mp4" 
 | `size`        | `auto` 或 `1024x1024`（单边 ≤3840、16 的倍数、比例 1:3–3:1）。已适配的 Magpie 模型还可在这里写比例或档位           |
 | `quality`     | `auto` / `low` / `medium` / `high` / `xhigh` / `max`                  |
 | `background`  | `auto` / `transparent` / `opaque`                                     |
-| `moderation`  | `auto` / `low`；**仅 openai 通道**，省略时会发 `low`                 |
+| `moderation`  | `auto` / `low`，OpenAI 直连默认 `low`，Magpie 原生 OpenAI 默认 `auto` |
+| `mask` | 小于 4 MiB 的 PNG，与第一张参考图同尺寸，透明区域标记编辑范围 |
+| `markup` | 与第一张参考图同尺寸的透明 PNG 标注层，和 `mask` 互斥 |
+| `complexity` | Image 2.6 的规划强度，可选 `low`、`medium`、`high` |
+| `outputFormat` | `png`、`jpeg` 或 `webp`，透明背景须用 PNG 或 WebP |
+| `outputCompression` | 0–100 的整数，须同时指定 `outputFormat` 为 `jpeg` 或 `webp` |
+| `stream` / `partialImages` | `stream: true` 时可请求 0–3 张预览 |
+| `safetyIdentifier` | 可选匿名用户标识，OpenAI 使用 `safety_identifier`，Grok 使用 `user`，避免填写个人信息 |
 | `aspectRatio` | 如 `16:9`，支持范围见模型清单                                                     |
 | `resolution`  | 按模型选择 `auto` / `1K` / `1.5K` / `2K` / `4K`，也接受小写 `k`                                          |
 | `references`  | 参考图路径数组，也可用 Magpie 的 `reference_images`，二者只填一项                                          |

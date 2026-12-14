@@ -19,6 +19,7 @@ export interface SendOptions {
   /** 响应体字节上限。 */
   maxBytes: number
   signal?: AbortSignal
+  readBody?: (response: Response, maxBytes: number) => Promise<unknown>
 }
 
 export async function sendAndParse(
@@ -51,9 +52,17 @@ export async function sendAndParse(
       )
     }
 
-    const bytes = await readLimitedBytes(response, maxBytes)
-    const upstreamMs = deps.now() - startedAt
-    return { body: parseJsonBody(bytes, upstreamMs), upstreamMs }
+    const body = options.readBody
+      ? await options.readBody(response, maxBytes)
+      : parseJsonBody(await readLimitedBytes(response, maxBytes), deps.now() - startedAt)
+    timeout.signal.throwIfAborted()
+    return { body, upstreamMs: deps.now() - startedAt }
+  } catch (error) {
+    void response.body?.cancel().catch(() => {})
+    if (timeout.timedOut()) throw new ImageGenError("The request timed out.")
+    if (signal?.aborted === true) throw new ImageGenError("The request was cancelled.")
+    if (error instanceof ImageGenError) throw error
+    throw new ImageGenError("Could not read the upstream response.")
   } finally {
     timeout.dispose()
   }

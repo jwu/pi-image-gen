@@ -9,6 +9,7 @@
  */
 import { ImageGenError } from "../util/errors.ts"
 import { MAX_UPSTREAM_RESPONSE_BYTES } from "../util/limits.ts"
+import { readOpenAiImageStream } from "./openai-stream.ts"
 import { sendAndParse } from "./request.ts"
 import { parseImageResponse, parseUsage } from "./response.ts"
 import type { Channel, ChannelDeps, GenerateOutput, Quality } from "./types.ts"
@@ -23,8 +24,6 @@ export const OPENAI_QUALITIES: readonly Quality[] = [
   "low",
   "medium",
   "high",
-  "xhigh",
-  "max",
 ]
 
 const MAX_SIDE = 3840
@@ -125,14 +124,14 @@ export function resolveOpenAiBaseUrl(deps: ChannelDeps): string {
 
 async function buildRequest(
   input: Parameters<Channel["generate"]>[0],
-  apiKey: string,
+  headers: Record<string, string>,
   baseUrl: string,
 ): Promise<{ url: string; init: RequestInit }> {
   const withReferences = input.references.length > 0
   const url = `${baseUrl}/images/${withReferences ? "edits" : "generations"}`
 
   // JSON 路径要保持原生类型（`n` 是数字）；multipart 路径再逐字段转成字符串。
-  const fields: Record<string, string | number> = {
+  const fields: Record<string, string | number | boolean> = {
     model: input.model,
     prompt: input.prompt,
     n: input.n,
@@ -142,6 +141,13 @@ async function buildRequest(
   if (input.background !== undefined) fields["background"] = input.background
   // ai-canvas 的默认是 low（请求值 → 项目设置 → low），这里没有“项目设置”这一层。
   fields["moderation"] = input.moderation ?? "low"
+  if (input.outputFormat !== undefined) fields["output_format"] = input.outputFormat
+  if (input.outputCompression !== undefined) fields["output_compression"] = input.outputCompression
+  if (input.complexity !== undefined) fields["complexity"] = input.complexity
+  if (input.safetyIdentifier !== undefined) fields["safety_identifier"] = input.safetyIdentifier
+  if (input.stream !== undefined) fields["stream"] = input.stream
+  if (input.partialImages !== undefined) fields["partial_images"] = input.partialImages
+  const accept = input.stream ? "text/event-stream" : "application/json"
 
   if (!withReferences) {
     return {
@@ -149,17 +155,18 @@ async function buildRequest(
       init: {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          ...headers,
           "Content-Type": "application/json",
-          Accept: "application/json",
+          Accept: accept,
         },
         body: JSON.stringify(fields),
       },
     }
   }
 
-  // 上游要求 image 与 mask 同格式同尺寸；第一版不支持 mask，只发参考图。
   const form = new FormData()
+  if (input.markup) form.set("markup", new Blob([input.markup.bytes], { type: "image/png" }), "markup.png")
+  if (input.mask) form.set("mask", new Blob([input.mask.bytes], { type: "image/png" }), "mask.png")
   for (const [key, value] of Object.entries(fields)) form.set(key, String(value))
   for (const reference of input.references) {
     form.append(
@@ -173,7 +180,7 @@ async function buildRequest(
     url,
     init: {
       method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      headers: { ...headers, Accept: accept },
       body: form,
     },
   }
@@ -194,6 +201,12 @@ export const openaiChannel: Channel = {
     aspectRatios: [],
     resolutions: [],
     supportsWebpReferences: true,
+    supportsMask: true,
+    supportsComplexity: false,
+    supportsOutputCompression: true,
+    outputFormats: ["png", "jpeg", "webp"],
+    supportsStreaming: true,
+    supportsSafetyIdentifier: true,
   },
 
   async isConfigured(deps: ChannelDeps): Promise<boolean> {
@@ -206,26 +219,45 @@ export const openaiChannel: Channel = {
       throw new ImageGenError(`The OpenAI channel is not configured. ${OPENAI_LOGIN_HINT}`)
     }
     const baseUrl = resolveOpenAiBaseUrl(deps)
-    const { url, init } = await buildRequest(input, resolved.key, baseUrl)
-
-    const { body, upstreamMs } = await sendAndParse({
-      deps,
-      url,
-      init,
-      provider: OPENAI_PROVIDER_ID,
-      // 上游可能按 n 返回多张，响应体上限随之放大。
-      maxBytes: MAX_UPSTREAM_RESPONSE_BYTES * Math.max(1, input.n),
-      ...(signal !== undefined ? { signal } : {}),
-    })
-
-    // 上游少给图片也算成功：已经出图、可能已计费的那几张不能丢。
-    const images = parseImageResponse(body)
-    const usage = parseUsage(body)
-    return {
-      images: images.map((image) => image.bytes),
-      model: input.model,
-      upstreamMs,
-      ...(usage !== undefined ? { usage } : {}),
-    }
+    return generateOpenAiImages(input, deps, signal, baseUrl, { Authorization: `Bearer ${resolved.key}` }, "openai")
   },
+}
+
+export async function generateOpenAiImages(
+  input: Parameters<Channel["generate"]>[0], deps: ChannelDeps, signal: AbortSignal | undefined,
+  baseUrl: string, headers: Record<string, string>, provider: "openai" | "magpie",
+): Promise<GenerateOutput> {
+  const { url, init } = await buildRequest(input, headers, baseUrl)
+
+  const { body, upstreamMs } = await sendAndParse({
+    deps,
+    url,
+    init,
+    provider,
+    // 上游可能按 n 返回多张，响应体上限随之放大。
+    maxBytes: MAX_UPSTREAM_RESPONSE_BYTES * Math.max(1, input.n) * (input.stream ? 1 + (input.partialImages ?? 3) : 1),
+    ...(input.stream ? { readBody: (response: Response, limit: number) => readOpenAiImageStream(response, limit, input.onPartialImage) } : {}),
+    ...(signal !== undefined ? { signal } : {}),
+  })
+
+  // 上游少给图片也算成功：已经出图、可能已计费的那几张不能丢。
+  const images = parseImageResponse(body)
+  const usage = parseUsage(body)
+  return {
+    images: images.map((image) => image.bytes),
+    model: input.model,
+    upstreamMs,
+    ...(usage !== undefined ? { usage } : {}),
+  }
+}
+
+export function openAiImageCapabilities(id: string, base = openaiChannel.capabilities) {
+  const v25 = /^gpt-image-2\.5-(?:sunburst|flare)(?:-2026-09-08)?$/.test(id)
+  const v26 = /^gpt-image-2\.6-(?:sunburst|flare)$/.test(id)
+  return {
+    ...base,
+    qualities: v25 ? [...OPENAI_QUALITIES, "xhigh", "max"] as const : base.qualities,
+    supportsMarkup: v25 || v26,
+    supportsComplexity: v26,
+  }
 }

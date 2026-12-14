@@ -9,7 +9,8 @@ import { GrokAuth } from "./auth/grok.ts"
 import { ImageGenAuthStore } from "./auth/store.ts"
 import { codexChannel } from "./channels/codex.ts"
 import { grokChannel } from "./channels/grok.ts"
-import { magpieChannel } from "./channels/magpie.ts"
+import { discoverNativeRoutes, routeWarnings, type NativeRoutes } from "./channels/native-routes.ts"
+import { getMagpieModels, magpieChannel } from "./channels/magpie.ts"
 import { openaiChannel } from "./channels/openai.ts"
 import type { Channel, ChannelDeps } from "./channels/types.ts"
 import { registerImageGenCommand } from "./commands.ts"
@@ -53,8 +54,11 @@ export default async function mediaGenExtension(pi: ExtensionAPI): Promise<void>
   })
   const channels: readonly Channel[] = [magpieChannel, codexChannel, grokChannel, openaiChannel]
 
+  let routes: NativeRoutes = {}
   const createDeps = (ctx: ExtensionContext, config: ImageGenConfig): ChannelDeps => ({
     modelRegistry: ctx.modelRegistry,
+    magpieOpenAiNative: config.magpieOpenAiNative ?? routes.openai?.native ?? false,
+    nativeRoutes: routes,
     fetch: globalThis.fetch,
     store,
     grokAuth,
@@ -72,13 +76,23 @@ export default async function mediaGenExtension(pi: ExtensionAPI): Promise<void>
   const refreshModels = async (ctx: ExtensionContext) => {
     const config = await loadConfig().catch(() => defaultConfig())
     const deps = createDeps(ctx, config)
-    const [images, videos] = await Promise.all([availableModels(channels, deps, config), discoverVideos(deps)])
-    registerImageGenTool(pi, options, images)
+    const [nextRoutes, videos] = await Promise.all([
+      getMagpieModels(deps).catch(() => []).then(models => discoverNativeRoutes(deps, models, config.magpieOpenAiNative)),
+      discoverVideos(deps),
+    ])
+    const warnings = routeWarnings(nextRoutes)
+    const previous = routeWarnings(routes)
+    routes = nextRoutes
+    const images = await availableModels(channels, createDeps(ctx, config), config)
+    registerImageGenTool(pi, options, images, warnings)
+    for (const warning of warnings) {
+      if (!previous.includes(warning)) ctx.ui.notify(warning, "warning")
+    }
     if (videos.models.length || videoRegistered) {
       registerVideoGenTool(pi, createDeps, videos.models)
       videoRegistered = true
     }
-    return { images, videos }
+    return { images, videos, warnings }
   }
   pi.on("session_start", async (_event, ctx) => { await refreshModels(ctx) })
   registerImageGenCommand(pi, { ...options, grokAuth, codexAuth, refreshModels })

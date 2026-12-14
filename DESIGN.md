@@ -10,7 +10,10 @@
 
 - `codex/gpt-image-2` 走标准 Images API。先将比例和档位换算成像素，再发送 `size`，避免网关在 400 或 422 时移除档位重试。
 - 两个 `xai/grok-imagine-image` 系列模型走 `magpie/native/xai/v1/images`。只在请求体去掉 `xai/` 前缀，使用 xAI 规定的 `aspect_ratio` 和 `resolution`。单图编辑仅传 `image`，多图仅传 `images`。
-- 两条路径均按参考图有无选择 `edits` 或 `generations`。其他 ID 使用 Pi 的 `generateImages()`，能力以注册输入为限。请求失败后不切换路径。
+- `openai/gpt-image-2` 及已核对的 2.5、2.6 和快照使用 [Magpie 0.1.6361 的 Images 路由](https://github.com/yetone/magpie/blob/62849fc828d83780df56a70790122edf3fe50af3/internal/gateway/draw.go)。标准路由最多 4 张，使用带前缀的模型 ID 和 JSON 图片对象。默认在刷新时只读探测原生转发，`magpieOpenAiNative` 可显式指定路由。原生转发使用去掉 `openai/` 的模型 ID，共用 OpenAI 直连请求构造和流解析，认证取自 Magpie。原生路径不检查或改写用户的 Magpie 提供商设置。
+- OpenAI 流式请求按 SSE 事件增量读取。预览只发送给 Pi 的进度回调，最终事件经原有图片校验后保存。解析异常和上游错误不回显原始事件。
+- [Grok 图像文档](https://docs.grok.com/developers/model-capabilities/images/generation) 给出了 2.0 的 `quality` 范围。`sharp` 仅在需要本地转换时加载，直连 Grok 的 WebP 参考图转为 PNG，输出编码失败保留原图。
+- 已适配的图片路径按参考图有无选择 `edits` 或 `generations`。其他 ID 使用 Pi 的 `generateImages()`，能力以注册输入为限。请求失败后不切换路径。
 - 保存后从图片头读取实际尺寸，结构化结果的 `sizes` 和 `paths` 一一对应。实际像素与明确请求不符时保留图片并提示。
 
 ## 0.5.0 视频生成工具 `video_gen`

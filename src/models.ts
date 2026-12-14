@@ -1,5 +1,6 @@
 import type { ImageGenConfig } from "./config.ts"
 import { magpieCapabilities } from "./channels/magpie-params.ts"
+import { openAiImageCapabilities } from "./channels/openai.ts"
 import { getMagpieModels } from "./channels/magpie.ts"
 import { PROVIDER_IDS, type Channel, type ChannelCapabilities, type ChannelDeps } from "./channels/types.ts"
 import { ImageGenError } from "./util/errors.ts"
@@ -41,13 +42,17 @@ export async function availableModels(
     })
     if (channel.id === "magpie") {
       const models = await getMagpieModels(deps, signal).catch(() => [])
-      return models.map((model) => define(model.id, magpieCapabilities(model, channel.capabilities)))
+      return models.map((model) => define(model.id, magpieCapabilities(model, channel.capabilities, deps.magpieOpenAiNative, deps.nativeRoutes?.xai?.native)))
     }
     if (!await channel.isConfigured(deps).catch(() => false)) return []
     const ids = new Set(DIRECT_MODELS[channel.id])
     const custom = config.models?.[channel.id]?.trim()
     if (custom && custom !== "auto") ids.add(custom)
-    return [...ids].map((id) => define(id))
+    return [...ids].map((id) => {
+      if (channel.id === "openai") return define(id, openAiImageCapabilities(id, channel.capabilities))
+      if (channel.id === "grok" && id !== "grok-imagine-image-2.0") return define(id, { ...channel.capabilities, qualities: [] })
+      return define(id)
+    })
   }))
   return groups.flat()
 }
@@ -82,10 +87,20 @@ export function describeModel({ id, capabilities: caps }: ImageModelDefinition):
   if (caps.qualities.length) options.push(`quality=${caps.qualities.join("|")}`)
   if (caps.supportsBackground) options.push("background")
   if (caps.supportsModeration) options.push("moderation")
+  if (caps.supportsMask) options.push("mask")
+  if (caps.supportsMarkup) options.push("markup")
+  if (caps.outputFormats?.length) options.push(`outputFormat=${caps.outputFormats.join("|")}`)
+  if (caps.supportsOutputCompression) options.push("outputCompression")
+  if (caps.supportsSafetyIdentifier) options.push("safetyIdentifier")
+  if (caps.supportsComplexity) options.push("complexity")
+  if (caps.supportsStreaming) options.push("stream, partialImages=0-3")
+  if (caps.magpieApi === "openai" && caps.supportsStreaming) options.push("requires native Magpie OpenAI API access")
   if (caps.aspectRatios === "custom") options.push("aspectRatio=auto or W:H (1:3 to 3:1)")
   else if (caps.aspectRatios.length) options.push(`aspectRatio=${caps.aspectRatios.join("|")}`)
   if (caps.resolutions.length) options.push(`resolution=${caps.resolutions.join("|")}`)
-  if (caps.magpieApi === "codex") options.push("use pixels alone or ratio + tier (defaults to 1k for a ratio, 1:1 for a tier)")
-  if (caps.magpieApi === "xai") options.push("requires Magpie xAI API key, omit ratio with one reference")
+  if (caps.aspectRatios === "custom") options.push("use pixels alone or ratio + tier (defaults to 1k for a ratio, 1:1 for a tier)")
+  if (caps.magpieApi === "xai") options.push("requires Magpie xAI API key")
+  if (caps.singleReferenceKeepsRatio) options.push("omit ratio with one reference")
+  if (caps.localEncoding) options.push("local output encoding available")
   return `${id} — ${options.join(", ")}`
 }

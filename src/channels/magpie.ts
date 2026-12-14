@@ -2,6 +2,7 @@ import type { ImageApi, ImageModel, ImagesContext } from "@earendil-works/pi-ai"
 import { toDataUrl } from "../util/image.ts"
 import { assertCapabilities } from "./capabilities.ts"
 import { magpieCapabilities } from "./magpie-params.ts"
+import { generateOpenAiImages } from "./openai.ts"
 import { sendAndParse } from "./request.ts"
 import { ImageGenError, mapUpstreamFailure, summarizeUpstreamBody } from "../util/errors.ts"
 import { MAX_UPSTREAM_RESPONSE_BYTES, readErrorBody, readLimitedBytes, withTimeout } from "../util/limits.ts"
@@ -33,7 +34,7 @@ export async function magpieGateway(deps: ChannelDeps, signal: AbortSignal, mode
 }
 
 async function generateViaGateway(
-  api: "codex" | "xai",
+  api: "codex" | "xai" | "openai",
   model: ImageModel<ImageApi>,
   input: GenerateInput,
   deps: ChannelDeps,
@@ -46,7 +47,17 @@ async function generateViaGateway(
   const route = api === "xai" ? "/magpie/native/xai/v1" : ""
   const refs = input.references.map((ref) => toDataUrl(ref.mimeType, ref.bytes))
   const endpoint = refs.length ? "edits" : "generations"
-  const payload = api === "codex" ? {
+  const payload = api === "openai" ? {
+    model: model.id,
+    size: input.size,
+    quality: input.quality,
+    complexity: input.complexity,
+    background: input.background,
+    output_format: input.outputCompression === undefined ? input.outputFormat : "png",
+    images: refs.length ? refs.map((image_url) => ({ image_url })) : undefined,
+    mask: input.mask ? { image_url: toDataUrl(input.mask.mimeType, input.mask.bytes) } : undefined,
+    markup: input.markup ? { image_url: toDataUrl(input.markup.mimeType, input.markup.bytes) } : undefined,
+  } : api === "codex" ? {
     model: model.id,
     size: input.size,
     background: input.background,
@@ -55,6 +66,8 @@ async function generateViaGateway(
   } : {
     model: model.id.slice("xai/".length),
     aspect_ratio: input.aspectRatio,
+    quality: input.quality,
+    user: input.safetyIdentifier,
     resolution: input.resolution,
     image: refs.length === 1 ? { url: refs[0] } : undefined,
     images: refs.length > 1 ? refs.map((url) => ({ url })) : undefined,
@@ -101,6 +114,7 @@ export const magpieChannel: Channel = {
     if (registry === undefined) throw new ImageGenError(LOGIN_HINT)
 
     const timeout = withTimeout(deps.timeoutMs, signal)
+    let native: string | undefined
     try {
       const models = await getMagpieModels(deps, timeout.signal)
       timeout.signal.throwIfAborted()
@@ -109,12 +123,25 @@ export const magpieChannel: Channel = {
         if (models.length === 0) throw new ImageGenError(LOGIN_HINT)
         throw new ImageGenError(`Magpie model ${input.model} is unavailable. Available models: ${models.map((candidate) => `magpie/${candidate.id}`).join(", ")}.`)
       }
-      const capabilities = magpieCapabilities(model, magpieChannel.capabilities)
+      const capabilities = magpieCapabilities(model, magpieChannel.capabilities, deps.magpieOpenAiNative, deps.nativeRoutes?.xai?.native)
       const selected = { id: `magpie/${model.id}`, capabilities }
       const prepared = assertCapabilities(selected, input, models.map((candidate) => ({
-        id: `magpie/${candidate.id}`, capabilities: magpieCapabilities(candidate, magpieChannel.capabilities),
+        id: `magpie/${candidate.id}`, capabilities: magpieCapabilities(candidate, magpieChannel.capabilities, deps.magpieOpenAiNative, deps.nativeRoutes?.xai?.native),
       })))
+      if (capabilities.magpieApi === "openai" && deps.magpieOpenAiNative) {
+        const gateway = await magpieGateway(deps, timeout.signal, model.baseUrl)
+        if (!gateway) throw new ImageGenError(LOGIN_HINT)
+        const headers = Object.fromEntries(gateway.headers)
+        delete headers["content-type"]
+        native = "OpenAI"
+        const result = await generateOpenAiImages(
+          { ...prepared, model: model.id.slice("openai/".length), moderation: prepared.moderation ?? "auto" },
+          deps, timeout.signal, `${gateway.base}/magpie/native/openai/v1`, headers, "magpie",
+        )
+        return { ...result, model: model.id }
+      }
       if (capabilities.magpieApi) {
+        if (capabilities.magpieApi === "xai") native = "xAI"
         return await generateViaGateway(capabilities.magpieApi, model, prepared, deps, timeout.signal)
       }
 
@@ -166,8 +193,13 @@ export const magpieChannel: Channel = {
         ...(usage !== undefined ? { usage: { input: usage.input, output: usage.output, total: usage.totalTokens } } : {}),
       }
     } catch (error) {
-      if (timeout.timedOut()) throw new ImageGenError("The request timed out.")
       if (signal?.aborted === true) throw new ImageGenError("The request was cancelled.")
+      if (native) {
+        const detail = timeout.timedOut() ? "The request timed out." : error instanceof ImageGenError ? error.message : "Request failed."
+        throw new ImageGenError(`Magpie ${native} native request failed. ${detail} No retry was sent. Run /media-gen to check the route.`,
+          error instanceof ImageGenError ? error : {})
+      }
+      if (timeout.timedOut()) throw new ImageGenError("The request timed out.")
       throw error
     } finally {
       timeout.dispose()

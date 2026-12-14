@@ -21,6 +21,7 @@ import type {
 } from "./channels/types.ts"
 import type { ImageGenConfig } from "./config.ts"
 import { ImageGenError } from "./util/errors.ts"
+import { encodeImage, validateEditLayer } from "./util/encode.ts"
 import { withSlot } from "./util/concurrency.ts"
 import { detectImageMime, type ImageMimeType, readReferenceImage } from "./util/image.ts"
 
@@ -33,7 +34,10 @@ const EXTENSIONS: Record<ImageMimeType, string> = {
   "image/webp": ".webp",
 }
 
-export interface GenerationRequest {
+export interface GenerationRequest extends Pick<GenerateInput,
+  "outputFormat" | "outputCompression" | "stream" | "partialImages" | "complexity" | "safetyIdentifier"> {
+  mask?: string
+  markup?: string
   prompt: string
   model: string
   n?: number
@@ -153,6 +157,7 @@ export interface RunGenerationOptions {
   channels: readonly Channel[]
   deps: ChannelDeps
   signal?: AbortSignal
+  onPartialImage?: GenerateInput["onPartialImage"]
 }
 
 export async function runGeneration(options: RunGenerationOptions): Promise<GenerationResult> {
@@ -176,7 +181,20 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
       references.push(await readReferenceImage(resolved, MAX_REFERENCE_IMAGE_BYTES))
     }
 
+    const mask = request.mask !== undefined
+      ? await readReferenceImage(resolve(cwd, request.mask), 4 * 1024 * 1024 - 1) : undefined
+    const markup = request.markup !== undefined
+      ? await readReferenceImage(resolve(cwd, request.markup), MAX_REFERENCE_IMAGE_BYTES) : undefined
     const raw: GenerateInput = {
+      ...(markup ? { markup } : {}),
+      ...(mask ? { mask } : {}),
+      ...(request.outputFormat !== undefined ? { outputFormat: request.outputFormat } : {}),
+      ...(request.outputCompression !== undefined ? { outputCompression: request.outputCompression } : {}),
+      ...(request.stream !== undefined ? { stream: request.stream } : {}),
+      ...(request.partialImages !== undefined ? { partialImages: request.partialImages } : {}),
+      ...(request.complexity !== undefined ? { complexity: request.complexity } : {}),
+      ...(request.safetyIdentifier !== undefined ? { safetyIdentifier: request.safetyIdentifier } : {}),
+      ...(options.onPartialImage ? { onPartialImage: options.onPartialImage } : {}),
       prompt: request.prompt,
       model: model.modelId,
       n: request.n ?? 1,
@@ -190,15 +208,35 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
     }
 
     const input = assertCapabilities(model, raw, models)
+    if (input.mask) await validateEditLayer(input.mask.bytes, "mask")
+    if (input.markup) await validateEditLayer(input.markup.bytes, "markup")
 
     const output = await channel.generate(input, deps, signal)
     const warnings: string[] = []
+    if (channel.id === "magpie") {
+      const vendor = model.modelId.split("/")[0]
+      if (vendor === "openai" || vendor === "xai") {
+        const warning = deps.nativeRoutes?.[vendor]?.warning
+        if (warning) warnings.push(warning)
+      }
+    }
     if (output.images.length < input.n) {
       warnings.push(`Requested ${input.n} image(s), but the upstream returned only ${output.images.length}.`)
     }
 
+    const encoded = []
+    for (let bytes of output.images) {
+      if (input.outputFormat && model.capabilities.localEncoding) {
+        try {
+          bytes = await encodeImage(bytes, input.outputFormat, input.outputCompression)
+        } catch {
+          warnings.push(`Image ${encoded.length + 1} could not be encoded locally. Saved the original image.`)
+        }
+      }
+      encoded.push({ bytes, mimeType: detectImageMime(bytes) ?? "image/png" as const })
+    }
     const persisted = await persist(
-      output.images.map((bytes) => ({ bytes, mimeType: detectImageMime(bytes) ?? "image/png" })),
+      encoded,
       {
         cwd,
         outputDir: config.outputDir,
@@ -207,6 +245,13 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
       },
     )
 
+    if (input.outputFormat) {
+      for (const [index, image] of persisted.entries()) {
+        if (image.mimeType !== `image/${input.outputFormat}`) {
+          warnings.push(`Image ${index + 1} requested as ${input.outputFormat} was returned as ${image.mimeType}.`)
+        }
+      }
+    }
     const expected = input.size
     if (expected && expected !== "auto") {
       for (const [index, image] of persisted.entries()) {

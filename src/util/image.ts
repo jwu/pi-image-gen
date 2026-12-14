@@ -74,7 +74,7 @@ export interface ReferenceImage {
 }
 
 /**
- * 读一张参考图并判定类型。WebP 是否可用由各通道决定（OpenAI 支持，Grok 需先转码）。
+ * 读一张参考图并判定类型。WebP 是否可用由各通道决定。
  */
 export async function readReferenceImage(
   path: string,

@@ -10,6 +10,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import type { CodexAuth } from "../auth/codex.ts"
 import type { GrokAuth } from "../auth/grok.ts"
 import type { ImageGenAuthStore } from "../auth/store.ts"
+import type { NativeRoutes } from "./native-routes.ts"
 import type { ReferenceImage } from "../util/image.ts"
 
 export const PROVIDER_IDS = ["magpie", "codex", "grok", "openai"] as const
@@ -18,8 +19,15 @@ export type ProviderId = (typeof PROVIDER_IDS)[number]
 export type Quality = "auto" | "low" | "medium" | "high" | "xhigh" | "max"
 export type Background = "auto" | "transparent" | "opaque"
 export type Resolution = "auto" | "1k" | "1.5k" | "2k" | "4k"
-/** 内容审核强度。只有 OpenAI API Key 通道接受它。 */
+/** 内容审核强度。仅 OpenAI 直连及 Magpie OpenAI 原生路由可用。 */
 export type Moderation = "auto" | "low"
+export type OutputFormat = "png" | "jpeg" | "webp"
+export type Complexity = "low" | "medium" | "high"
+
+export interface ImageStreamEvent {
+  index: number
+  image: Uint8Array
+}
 
 export interface GenerateInput {
   prompt: string
@@ -30,11 +38,20 @@ export interface GenerateInput {
   size?: string
   quality?: Quality
   background?: Background
-  /** 仅 OpenAI API Key 通道支持；省略时按 `low` 发送（跟 ai-canvas 一致）。 */
+  /** 直连 OpenAI 默认 low，Magpie 原生 OpenAI 默认 auto。 */
   moderation?: Moderation
   aspectRatio?: string
   resolution?: Resolution
   references: ReferenceImage[]
+  mask?: ReferenceImage
+  markup?: ReferenceImage
+  outputFormat?: OutputFormat
+  outputCompression?: number
+  complexity?: Complexity
+  safetyIdentifier?: string
+  stream?: boolean
+  partialImages?: number
+  onPartialImage?: (event: ImageStreamEvent) => void
 }
 
 export interface GenerateUsage {
@@ -65,7 +82,16 @@ export interface ChannelCapabilities {
   supportsBackground: boolean
   aspectRatios: readonly string[] | "custom"
   resolutions: readonly Resolution[]
-  magpieApi?: "codex" | "xai"
+  magpieApi?: "codex" | "xai" | "openai"
+  outputFormats?: readonly OutputFormat[]
+  supportsOutputCompression?: boolean
+  localEncoding?: boolean
+  singleReferenceKeepsRatio?: boolean
+  supportsMask?: boolean
+  supportsMarkup?: boolean
+  supportsComplexity?: boolean
+  supportsSafetyIdentifier?: boolean
+  supportsStreaming?: boolean
   /** 参考图里是否接受 WebP；不接受的通道需要调用方先转码。 */
   supportsWebpReferences: boolean
 }
@@ -77,6 +103,8 @@ export interface CodexCredentials {
 }
 
 export interface ChannelDeps {
+  magpieOpenAiNative?: boolean
+  nativeRoutes?: NativeRoutes
   modelRegistry?: Pick<ExtensionContext["modelRegistry"], "getAvailableOfType" | "generateImages" | "getProviderAuth">
   fetch: typeof fetch
   store: ImageGenAuthStore

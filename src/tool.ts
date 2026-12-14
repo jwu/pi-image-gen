@@ -12,6 +12,7 @@ import { PROVIDER_IDS, type Channel, type ChannelDeps } from "./channels/types.t
 import { describeModel, type ImageModelDefinition } from "./models.ts"
 import { runGeneration, type GenerationResult } from "./runner.ts"
 import { loadConfig, type ImageGenConfig } from "./config.ts"
+import { detectImageMime } from "./util/image.ts"
 import { ImageGenError } from "./util/errors.ts"
 import type { ImageGenAuthStore } from "./auth/store.ts"
 
@@ -33,13 +34,13 @@ function stringEnum<T extends readonly string[]>(
   return Type.Unsafe<T[number]>({ type: "string", enum: [...values], ...options })
 }
 
-function description(models: readonly ImageModelDefinition[]): string {
+function description(models: readonly ImageModelDefinition[], warnings: readonly string[]): string {
   const list = models.length > 0
     ? models.map((model) => `- ${describeModel(model)}`).join("\n")
     : "No models discovered yet. Run /media-gen to check available models and sign-in options."
   return `Generate or edit images. Specify an exact provider/model ID and a prompt.
 Models are listed in preference order. Only pass the generation options listed for that model.
-${list}
+${list}${warnings.map(w => `\nWarning: ${w}`).join("")}
 
 All models accept outputPath and returnImage. Images are saved under ./generated/ by default.
 An unavailable model or unsupported option fails without switching models or channels.`
@@ -78,13 +79,13 @@ function parametersFor(models: readonly ImageModelDefinition[]) {
       ),
       background: Type.Optional(
         stringEnum(BACKGROUNDS, {
-          description: "Transparent background needs PNG output.",
+          description: "Transparent backgrounds require PNG or WebP output.",
         }),
       ),
       moderation: Type.Optional(
         stringEnum(MODERATIONS, {
           description:
-            'openai only: content moderation strength. Defaults to "low", which is filtered less aggressively by the upstream.',
+            'OpenAI Images moderation, low or auto. Defaults to auto via Magpie and low for direct OpenAI.',
         }),
       ),
       aspectRatio: Type.Optional(
@@ -101,6 +102,14 @@ function parametersFor(models: readonly ImageModelDefinition[]) {
       reference_images: Type.Optional(Type.Array(Type.String(), {
         maxItems: 16, description: "Magpie alias for references. Use one field only.",
       })),
+      markup: Type.Optional(Type.String({ minLength: 1, description: "Transparent PNG with edit annotations matching the first reference. Cannot combine with mask." })),
+      mask: Type.Optional(Type.String({ minLength: 1, description: "Edit mask PNG under 4 MiB, same size as first reference. Transparent pixels mark the edit area." })),
+      outputFormat: Type.Optional(stringEnum(["png", "jpeg", "webp"] as const, { description: "Requested output encoding. outputPath alone does not select the format." })),
+      outputCompression: Type.Optional(Type.Integer({ minimum: 0, maximum: 100, description: "Requires outputFormat=jpeg or webp." })),
+      complexity: Type.Optional(stringEnum(["low", "medium", "high"] as const, { description: "Image planning effort on supported models." })),
+      safetyIdentifier: Type.Optional(Type.String({ minLength: 1, description: "Optional pseudonymous user identifier. Omit personal information." })),
+      stream: Type.Optional(Type.Boolean({ description: "Stream generation or edits. Only final images are saved." })),
+      partialImages: Type.Optional(Type.Integer({ minimum: 0, maximum: 3, description: "Preview count for stream=true. Set 1–3 to request previews." })),
       outputPath: Type.Optional(
         Type.String({
           description:
@@ -227,6 +236,13 @@ function expandedParamLines(args: ImageGenParams): string[] {
   push("aspectRatio", args.aspectRatio)
   push("resolution", args.resolution)
   push("references", args.references ?? args.reference_images)
+  push("mask", args.mask)
+  push("markup", args.markup)
+  push("outputFormat", args.outputFormat)
+  push("outputCompression", args.outputCompression)
+  push("stream", args.stream)
+  push("partialImages", args.partialImages)
+  push("complexity", args.complexity)
   push("outputPath", args.outputPath)
   return lines
 }
@@ -340,11 +356,12 @@ export function registerImageGenTool(
   pi: ExtensionAPI,
   options: ImageGenToolOptions,
   models: readonly ImageModelDefinition[] = [],
+  warnings: readonly string[] = [],
 ): void {
   pi.registerTool({
     name: "image_gen",
     label: "Generate Image",
-    description: description(models),
+    description: description(models, warnings),
     promptSnippet:
       "Generate an image with an explicitly selected image model and optional reference images.",
     parameters: parametersFor(models),
@@ -364,7 +381,8 @@ export function registerImageGenTool(
 
     renderResult(result, options, theme, context) {
       if (options.isPartial) {
-        return new Text(theme.fg("warning", "Generating image(s)..."), 0, 0)
+        const progress = result.content.find((item) => item.type === "text")
+        return new Text(theme.fg("warning", progress?.text ?? "Generating image(s)..."), 0, 0)
       }
       const textBlock = result.content.find((block) => block.type === "text")
       const output = textBlock?.type === "text" ? textBlock.text : ""
@@ -373,7 +391,7 @@ export function registerImageGenTool(
       return new Text(text, 0, 0)
     },
 
-    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+    async execute(_toolCallId, params, signal, onUpdate, ctx) {
       if ("provider" in params) {
         return failure(new ImageGenError("Use model: provider/model and remove the separate provider field."))
       }
@@ -404,9 +422,30 @@ export function registerImageGenTool(
             ...(params.resolution !== undefined ? { resolution: params.resolution } : {}),
             ...(params.references !== undefined ? { references: params.references } : {}),
             ...(params.reference_images !== undefined ? { reference_images: params.reference_images } : {}),
+            ...(params.markup !== undefined ? { markup: params.markup } : {}),
+            ...(params.mask !== undefined ? { mask: params.mask } : {}),
+            ...(params.outputFormat !== undefined ? { outputFormat: params.outputFormat } : {}),
+            ...(params.outputCompression !== undefined ? { outputCompression: params.outputCompression } : {}),
+            ...(params.stream !== undefined ? { stream: params.stream } : {}),
+            ...(params.partialImages !== undefined ? { partialImages: params.partialImages } : {}),
+            ...(params.complexity !== undefined ? { complexity: params.complexity } : {}),
+            ...(params.safetyIdentifier !== undefined ? { safetyIdentifier: params.safetyIdentifier } : {}),
             ...(params.outputPath !== undefined ? { outputPath: params.outputPath } : {}),
           },
           cwd: ctx.cwd,
+          onPartialImage: ({ index, image }) => {
+            const mimeType = detectImageMime(image)
+            if (!onUpdate || !mimeType) return
+            onUpdate({
+              content: [
+                { type: "text", text: `Generating image(s)… preview ${index}` },
+                ...(params.returnImage === false || config.inlineImages === 0 ? [] : [
+                  { type: "image" as const, data: Buffer.from(image).toString("base64"), mimeType },
+                ]),
+              ],
+              details: { paths: [], warnings: [], imageCount: 0 },
+            })
+          },
           config,
           channels: options.channels,
           deps,

@@ -65,6 +65,9 @@ export const codexChannel: Channel = {
     aspectRatios: [],
     resolutions: [],
     supportsWebpReferences: true,
+    outputFormats: ["png", "jpeg", "webp"],
+    supportsOutputCompression: true,
+    localEncoding: true,
   },
 
   async isConfigured(deps: ChannelDeps): Promise<boolean> {

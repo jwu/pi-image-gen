@@ -212,13 +212,27 @@ test("both Magpie xAI models forward native parameters and distinguish single an
   expect(calls).toHaveLength(0)
 })
 
+test("Magpie xAI 2.0 forwards quality and user while keeping encoding options local", async () => {
+  const { deps, requests } = registry([grok, grok2])
+  for (const references of [[], [reference]]) {
+    await magpieChannel.generate({ ...input, references, model: grok2.id, quality: "medium", safetyIdentifier: "anon",
+      outputFormat: "jpeg", outputCompression: 70 }, deps)
+    const body = jsonBody(requests.at(-1)?.init)
+    expect(body).toMatchObject({ model: "grok-imagine-image-2.0", quality: "medium", user: "anon" })
+    expect(body).not.toHaveProperty("output_format")
+    expect(body).not.toHaveProperty("output_compression")
+  }
+  await expect(magpieChannel.generate({ ...input, model: grok.id, quality: "low" }, deps)).rejects.toThrow(/quality/)
+  expect(requests).toHaveLength(2)
+})
+
 test("unsupported options and ambiguous sizes make no HTTP or adapter calls", async () => {
   const { deps, requests, calls } = registry([codex, grok2])
   for (const options of [
     { n: 5 }, { n: 0 }, { aspectRatio: "4:1" }, { size: "4k", resolution: "1k" },
     { size: "16:9", aspectRatio: "1:1" }, { moderation: "low" }, { quality: "max" },
     { model: grok2.id, references: [reference], aspectRatio: "16:9" },
-    { model: grok2.id, quality: "low" }, { model: grok2.id, background: "opaque" },
+    { model: grok2.id, quality: "high" }, { model: grok2.id, background: "opaque" },
     { model: grok2.id, resolution: "4k" }, { model: grok2.id, size: "1024x1024" },
   ] satisfies Partial<GenerateInput>[]) {
     await expect(magpieChannel.generate({ ...input, ...options }, deps)).rejects.toThrow()

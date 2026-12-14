@@ -19,6 +19,7 @@ export interface ImageGenConfig {
   outputDir: string
   timeoutMs: number
   maxConcurrent: number
+  magpieOpenAiNative?: boolean
   /** 最多内联几张图片给模型看；多出来的只给路径。 */
   inlineImages: number
   /** 兼容旧配置，将直连渠道的自定义模型加入可选列表。 */
@@ -68,6 +69,7 @@ export function parseConfig(value: unknown, path: string): ImageGenConfig {
     "outputDir",
     "timeoutMs",
     "maxConcurrent",
+    "magpieOpenAiNative",
     "inlineImages",
     "models",
   ])
@@ -98,6 +100,10 @@ export function parseConfig(value: unknown, path: string): ImageGenConfig {
       throw new ImageGenError("config.json: timeoutMs must be a number >= 1000.")
     }
     config.timeoutMs = Math.floor(timeoutMs)
+  }
+  if (value["magpieOpenAiNative"] !== undefined) {
+    if (typeof value["magpieOpenAiNative"] !== "boolean") throw new ImageGenError("config.json: magpieOpenAiNative must be a boolean.")
+    config.magpieOpenAiNative = value["magpieOpenAiNative"]
   }
   if (value["maxConcurrent"] !== undefined) {
     config.maxConcurrent = parsePositiveInt(value["maxConcurrent"], "maxConcurrent", 8)

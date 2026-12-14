@@ -4,9 +4,10 @@
  * 固定 `https://api.x.ai/v1`，凭据来自插件自己的 device code 登录（见 `auth/grok.ts`）。
  * 参考图走 JSON `image`（单张）/ `images`（多张），和图生图共用同一个端点族。
  *
- * 与 ai-canvas 的一处有意差异：WebP 参考图在这里**直接拒绝**而不是先转 PNG。转码需要引入
- * 图像解码器，而 coding agent 的参考图基本都是 PNG/JPEG；拒绝比静默失败好，报错里会写明原因。
+ * WebP 参考图由直连通道在本地转为 PNG。
  */
+import { encodeImage } from "../util/encode.ts"
+import { ImageGenError } from "../util/errors.ts"
 import { toDataUrl } from "../util/image.ts"
 import { MAX_UPSTREAM_RESPONSE_BYTES } from "../util/limits.ts"
 import { sendAndParse } from "./request.ts"
@@ -54,7 +55,8 @@ export function buildGrokBody(
     prompt: input.prompt,
     n: input.n,
     response_format: "b64_json",
-    quality: input.quality ?? "auto",
+    ...(input.model === "grok-imagine-image-2.0" ? { quality: input.quality ?? "auto" } : {}),
+    ...(input.safetyIdentifier ? { user: input.safetyIdentifier } : {}),
     resolution: input.resolution ?? "1k",
   }
 
@@ -83,8 +85,12 @@ export const grokChannel: Channel = {
     supportsBackground: false,
     aspectRatios: GROK_ASPECT_RATIOS,
     resolutions: GROK_RESOLUTIONS,
-    // 需要图像解码器才能转 PNG，第一版不引这个依赖，改为明确拒绝。
-    supportsWebpReferences: false,
+    supportsWebpReferences: true,
+    singleReferenceKeepsRatio: true,
+    supportsSafetyIdentifier: true,
+    outputFormats: ["png", "jpeg", "webp"],
+    supportsOutputCompression: true,
+    localEncoding: true,
   },
 
   async isConfigured(deps: ChannelDeps): Promise<boolean> {
@@ -92,6 +98,15 @@ export const grokChannel: Channel = {
   },
 
   async generate(input, deps, signal): Promise<GenerateOutput> {
+    const references = []
+    let bytes = 0
+    for (const ref of input.references) {
+      const converted = ref.mimeType === "image/webp"
+        ? { ...ref, mimeType: "image/png" as const, bytes: await encodeImage(ref.bytes, "png") } : ref
+      bytes += converted.bytes.byteLength
+      if (bytes > GROK_MAX_REFERENCE_BYTES) throw new ImageGenError("Grok reference images exceed 40 MiB after WebP conversion.")
+      references.push(converted)
+    }
     const headers = await deps.grokAuth.headers(signal)
     const endpoint = `${GROK_BASE_URL}/images/${input.references.length > 0 ? "edits" : "generations"}`
 
@@ -101,7 +116,7 @@ export const grokChannel: Channel = {
       init: {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify(buildGrokBody(input)),
+        body: JSON.stringify(buildGrokBody({ ...input, references })),
       },
       provider: GROK_PROVIDER_ID,
       maxBytes: MAX_UPSTREAM_RESPONSE_BYTES * Math.max(1, input.n),

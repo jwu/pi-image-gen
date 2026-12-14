@@ -1,7 +1,7 @@
 import { ImageGenError } from "../util/errors.ts"
 import { codexChannel } from "./codex.ts"
 import { grokChannel } from "./grok.ts"
-import { validateSize } from "./openai.ts"
+import { openAiImageCapabilities, validateSize } from "./openai.ts"
 import type { ChannelCapabilities, GenerateInput, Resolution } from "./types.ts"
 
 // 仅为核实过的完整 ID 使用网关路径，其余模型继续使用 Pi 适配器。
@@ -15,17 +15,37 @@ const codex: ChannelCapabilities = {
 const xai: ChannelCapabilities = {
   ...grokChannel.capabilities,
   magpieApi: "xai",
-  qualities: [],
   supportsWebpReferences: true,
 }
 
 export function magpieCapabilities(
   model: { id: string; input: readonly string[] },
   fallback: ChannelCapabilities,
+  openAiNative = false,
+  xaiNative = true,
 ): ChannelCapabilities {
+  if (/^openai\/gpt-image-2(?:-2026-04-21|\.5-(?:sunburst|flare)(?:-2026-09-08)?|\.6-(?:sunburst|flare))?$/.test(model.id)) {
+    return {
+      ...openAiImageCapabilities(model.id.slice("openai/".length)),
+      magpieApi: "openai",
+      ...(openAiNative ? {} : {
+        maxImages: 4,
+        supportsStreaming: false,
+        supportsModeration: false,
+        supportsOutputCompression: true,
+        localEncoding: true,
+        supportsSafetyIdentifier: false,
+      }),
+      aspectRatios: "custom",
+      resolutions: ["auto", "1k", "2k", "4k"],
+    }
+  }
+  if (!xaiNative && (model.id === "xai/grok-imagine-image" || model.id === "xai/grok-imagine-image-2.0")) {
+    return model.input.includes("image") ? fallback : { ...fallback, maxReferenceImages: 0 }
+  }
   switch (model.id) {
     case "codex/gpt-image-2": return codex
-    case "xai/grok-imagine-image":
+    case "xai/grok-imagine-image": return { ...xai, qualities: [] }
     case "xai/grok-imagine-image-2.0": return xai
     default: return model.input.includes("image") ? fallback : { ...fallback, maxReferenceImages: 0 }
   }
