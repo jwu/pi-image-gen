@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
-import { defaultConfig } from "../src/config.ts"
+import { defaultConfig, type ImageGenConfig } from "../src/config.ts"
 import { discoverVideos, type VideoJob } from "../src/video/magpie.ts"
 import { runVideo, type VideoRequest } from "../src/video/runner.ts"
 import { registerVideoGenTool } from "../src/video/tool.ts"
@@ -57,13 +57,16 @@ function setup(...responses: Response[]) {
   const run = (params: VideoRequest = request, signal?: AbortSignal) => runVideo({
     cwd, deps, config: defaultConfig(), request: params, signal, onProgress: (job) => updates.push(job),
   })
-  const tool = (available = true) => {
+  const notifications: string[] = []
+  const tool = (available = true, preferences: Partial<ImageGenConfig> = {}, confirm?: () => Promise<boolean>) => {
     let definition: ToolDefinition | undefined
     const pi = { registerTool(value: ToolDefinition) { definition = value } } as unknown as ExtensionAPI
-    registerVideoGenTool(pi, () => deps, available ? [{ id: model, firstFrame: true }] : [])
-    return (params: VideoRequest) => definition!.execute("test", params, undefined, undefined, { cwd } as never)
+    registerVideoGenTool(pi, () => deps, available ? [{ id: model, firstFrame: true }] : [], preferences)
+    const ctx = { cwd, hasUI: !!confirm, ui: { confirm, notify: (message: string) => notifications.push(message) } }
+    const execute = (params: VideoRequest) => definition!.execute("test", params, undefined, undefined, ctx as never)
+    return Object.assign(execute, { definition: definition! })
   }
-  return { run, deps, waits, updates, calls: http.calls, tool }
+  return { run, deps, waits, updates, calls: http.calls, tool, notifications }
 }
 
 test("video discovery filters unrelated endpoints and preserves precise IDs and input capabilities", async () => {
@@ -121,6 +124,63 @@ test("pending returns the job ID within the time budget and resume-only registra
   expect(completed.structuredContent).toMatchObject({ status: "completed", jobId, bytes: mp4.length })
   expect(completed.content.map((c) => c.type)).toEqual(["text"])
   expect(calls.filter((c) => c.init?.method === "POST")).toHaveLength(1)
+})
+
+const short = "grok-imagine-video"
+const paidFallback = { defaultModels: { video_gen: short }, defaultProviders: { "grok-*": ["grok", "magpie/xai"] } }
+
+test("video schema advertises short names and uses only the video default for new jobs", async () => {
+  const { tool, calls } = setup(list(row), job("completed"), video())
+  const preferences = { defaultModels: { image_gen: "gpt-image-2", video_gen: short } }
+  const execute = tool(true, preferences)
+  expect(execute.definition.description).toContain(`Default video model: ${short}`)
+  expect(execute.definition.parameters).toMatchObject({ properties: { model: { enum: [model, short] } } })
+  await writeFile(join(cwd, "config.json"), JSON.stringify({ defaultModels: { image_gen: "gpt-image-2" } }))
+  expect((await execute({ prompt: request.prompt })).isError).toBe(true)
+  expect(calls).toHaveLength(0)
+  await writeFile(join(cwd, "config.json"), JSON.stringify(preferences))
+  expect((await execute({ prompt: request.prompt })).structuredContent).toMatchObject({ model })
+  expect(jsonBody(calls[1]?.init)).toMatchObject({ model: id })
+})
+
+test("short video names respect provider restrictions, full IDs override them and resume ignores defaults", async () => {
+  const { tool, calls } = setup(list(row), job("completed"), video(), job("completed"), video())
+  const preferences = { defaultModels: { video_gen: short }, defaultProviders: { "grok-*": ["grok"] } }
+  await writeFile(join(cwd, "config.json"), JSON.stringify(preferences))
+  const execute = tool(true, preferences)
+  expect((await execute({ ...request, model: short })).isError).toBe(true)
+  expect(calls).toHaveLength(0)
+  expect((await execute(request)).structuredContent).toMatchObject({ model })
+  expect((await execute({ jobId, outputPath: "resume.mp4" })).structuredContent).toMatchObject({ jobId })
+  expect(calls.map(c => c.init?.method)).toEqual(["GET", "POST", "GET", "GET", "GET"])
+})
+
+test("paid video fallback requires interactive confirmation before any submission", async () => {
+  await writeFile(join(cwd, "config.json"), JSON.stringify(paidFallback))
+  const { tool, calls } = setup(list(row), job("completed"), video())
+  let confirmations = 0
+  for (const confirm of [undefined, async () => { confirmations++; return false }]) {
+    const result = await tool(true, paidFallback, confirm)({ prompt: request.prompt })
+    expect(result.isError).toBe(true)
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining("not confirmed") })
+    expect(calls).toHaveLength(0)
+  }
+  expect(confirmations).toBe(1)
+  const result = await tool(true, paidFallback, async () => true)({ prompt: request.prompt })
+  expect(result.structuredContent).toMatchObject({ model, warnings: [expect.stringContaining(model)] })
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining("Warning:") })
+  expect(calls.filter(c => c.init?.method === "POST")).toHaveLength(1)
+})
+
+test("ordinary video fallback shows the warning even on failure and never retries the POST", async () => {
+  const preferences = { defaultProviders: { "grok-*": ["openai", "magpie/xai"] } }
+  await writeFile(join(cwd, "config.json"), JSON.stringify(preferences))
+  const { tool, calls, notifications } = setup(list(row), failure(500))
+  const result = await tool(true, preferences, async () => false)({ ...request, model: short })
+  expect(notifications).toEqual([expect.stringContaining(model)])
+  expect(result.isError).toBe(true)
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining("openai") })
+  expect(calls.map(c => c.init?.method)).toEqual(["GET", "POST"])
 })
 
 test("invalid local requests and paths never submit a billed job", async () => {

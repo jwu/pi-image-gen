@@ -3,7 +3,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ImageGenAuthStore, resolveAuthFilePath } from "../src/auth/store.ts"
-import { loadConfig, resolveConfigPath } from "../src/config.ts"
+import { loadConfig, resolveConfigPath, updateConfig } from "../src/config.ts"
 import { migrateLegacyFiles } from "../src/paths.ts"
 
 let root: string
@@ -31,7 +31,7 @@ test("并发首次加载和后续重载保留旧版登录、配置和权限", as
   await Promise.all([migrateLegacyFiles(env), migrateLegacyFiles(env)])
   const store = new ImageGenAuthStore({ filePath: resolveAuthFilePath(env) })
   expect(await store.read("openai")).toEqual({ type: "api_key", key: "mock-key" })
-  expect((await loadConfig({ env })).defaultProvider).toBe("grok")
+  expect((await loadConfig({ env })).defaultProviders?.["*"]?.[0]).toBe("grok")
   expect(await readFile(join(legacy, "untouched"), "utf8")).toBe("kept")
   for (const name of ["auth.json", "config.json"]) {
     expect(await lstat(join(legacy, name)).catch(() => null)).toBeNull()
@@ -41,6 +41,29 @@ test("并发首次加载和后续重载保留旧版登录、配置和权限", as
   await store.delete("openai")
   await migrateLegacyFiles(env)
   expect(await store.read("openai")).toBeUndefined()
+})
+
+test("读取旧偏好不改文件，保存时只写新字段并保留其余配置", async () => {
+  await mkdir(current)
+  const path = resolveConfigPath(env)
+  const original = JSON.stringify({
+    defaultModel: "gpt-image-2", defaultProvider: "magpie", providerOrder: ["codex", "grok", "openai"],
+    modelChannels: { "gpt-image-2": "magpie/codex" }, inlineImages: 2,
+    defaultModels: { video_gen: "grok-imagine-video" }, defaultProviders: { "grok-*": ["magpie/xai"] },
+  })
+  await writeFile(path, original)
+  const config = await loadConfig({ env })
+  expect(config.defaultModels).toEqual({ image_gen: "gpt-image-2", video_gen: "grok-imagine-video" })
+  expect(config.defaultProviders).toEqual({
+    "*": ["magpie", "codex", "grok", "openai"], "gpt-image-2": ["magpie/codex"], "grok-*": ["magpie/xai"],
+  })
+  expect(await readFile(path, "utf8")).toBe(original)
+  await updateConfig({ defaultModels: { image_gen: "gpt-image-2" } }, { env })
+  const saved = JSON.parse(await readFile(path, "utf8"))
+  for (const key of ["defaultProvider", "providerOrder", "modelChannels", "defaultModel"]) expect(saved).not.toHaveProperty(key)
+  expect(saved.inlineImages).toBe(2)
+  expect(saved.defaultProviders).toEqual(config.defaultProviders)
+  expect((await loadConfig({ env })).defaultModels).toEqual({ image_gen: "gpt-image-2" })
 })
 
 test("新目录已有配置时只移动缺少的文件，原始内容不变", async () => {

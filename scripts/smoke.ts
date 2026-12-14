@@ -160,10 +160,12 @@ try {
   await command.handler("status", ctx)
   assert.equal(discoveryCalls, before + 1)
   assert(status.includes("magpie/" + videoId))
+  await command.handler("provider grok-* magpie/xai grok", ctx)
+  await command.handler("model video_gen grok-imagine-video", ctx)
   const video = extension.tools.get("video_gen")!.definition
-  assert.deepEqual(video.parameters.properties.model.enum, ["magpie/" + videoId])
+  assert.deepEqual(video.parameters.properties.model.enum, ["magpie/" + videoId, "grok-imagine-video"])
   await video.execute("smoke-video", {
-    model: "magpie/" + videoId, prompt: "smoke", outputPath: "clip.mp4",
+    prompt: "smoke", outputPath: "clip.mp4",
   }, undefined, undefined, { ...ctx, cwd: temp })
   assert.equal((await readFile(join(temp, "clip.mp4"))).length, 24)
   videos = false
@@ -175,8 +177,8 @@ try {
       id, input: ["text"], baseUrl: "https://gateway.example.test/v1",
     }))
     nativeStatus = 200
-    await command.handler("prefer magpie/codex/gpt-image-2", ctx)
-    await command.handler("model gpt-image-2", ctx)
+    await command.handler("provider gpt-image-2 magpie/codex", ctx)
+    await command.handler("model image_gen gpt-image-2", ctx)
     assert(!tool().parameters.required?.includes("model"))
     assert(tool().parameters.properties.model.enum?.includes("gpt-image-2"))
     assert.match(tool().description, /Default image model: magpie\/codex\/gpt-image-2/)

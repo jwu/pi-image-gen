@@ -157,12 +157,14 @@ export interface RunGenerationOptions {
   channels: readonly Channel[]
   deps: ChannelDeps
   signal?: AbortSignal
+  confirmPaidFallback?: (warning: string) => Promise<boolean>
+  notifyFallback?: (warning: string) => void
   onPartialImage?: GenerateInput["onPartialImage"]
 }
 
 export async function runGeneration(options: RunGenerationOptions): Promise<GenerationResult> {
   const { request, cwd, config, channels, deps, signal } = options
-  const requested = request.model === undefined ? config.defaultModel : request.model
+  const requested = request.model === undefined ? config.defaultModels?.image_gen : request.model
   const id = typeof requested === "string" ? requested.trim() : ""
   if (!id) throw new ImageGenError("model is required. Use provider/model, e.g. magpie/codex/gpt-image-2.")
   if ("provider" in request) throw new ImageGenError("Put the provider in model (provider/model) and remove the separate provider field.")
@@ -212,8 +214,19 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
     if (input.mask) await validateEditLayer(input.mask.bytes, "mask")
     if (input.markup) await validateEditLayer(input.markup.bytes, "markup")
 
-    const output = await channel.generate(input, deps, signal)
     const warnings: string[] = []
+    if (model.warning) {
+      if (model.needsConfirmation) {
+        if (!await options.confirmPaidFallback?.(model.warning)) {
+          throw new ImageGenError(`${model.warning} Paid fallback not approved. No request sent.`)
+        }
+      } else {
+        options.notifyFallback?.(model.warning)
+      }
+      warnings.push(model.warning)
+    }
+    signal?.throwIfAborted()
+    const output = await channel.generate(input, deps, signal)
     if (channel.id === "magpie") {
       const vendor = model.modelId.split("/")[0]
       if (vendor === "openai" || vendor === "xai") {

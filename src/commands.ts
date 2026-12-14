@@ -6,13 +6,15 @@
  * - 非交互模式（print / json）没有可用 UI，降级成纯文本通知，不做自定义渲染。
  */
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui"
 import type { CodexAuth } from "./auth/codex.ts"
 import { GrokAuth } from "./auth/grok.ts"
 import type { ImageGenAuthStore } from "./auth/store.ts"
 import type { Channel, ChannelDeps, ProviderId } from "./channels/types.ts"
 import { PROVIDER_IDS } from "./channels/types.ts"
-import { availableModels, describeModel, recommendationOrder, selectionSummary, shortName, type ImageModelDefinition } from "./models.ts"
-import { describeVideoModel, type VideoCatalog } from "./video/magpie.ts"
+import { availableModels, describeModel, recommendationOrder, selectionSummary, type ImageModelDefinition } from "./models.ts"
+import { chooseModel, shortName } from "./preferences.ts"
+import { describeVideoModel, discoverVideos, type VideoCatalog } from "./video/magpie.ts"
 import { OPENAI_KEY_SOURCE_LABELS, detectOpenAiKeySource } from "./channels/openai.ts"
 import { loadConfig, resolveConfigPath, updateConfig, type ImageGenConfig } from "./config.ts"
 import { ImageGenError } from "./util/errors.ts"
@@ -34,9 +36,10 @@ const USAGE = [
   "  /media-gen                            show channel status",
   "  /media-gen login [codex|grok|openai]  sign in / save a key (prompts when omitted)",
   "  /media-gen logout [codex|grok|openai] remove stored credentials (prompts when omitted)",
-  `  /media-gen default [channel]          show this channel first (${PROVIDER_IDS.join(" / ")})`,
-  "  /media-gen model [name|full-id|clear] set or clear the default image model",
-  "  /media-gen prefer [full-id|clear name] choose the channel for a short name",
+  "  /media-gen model [image_gen|video_gen] [shortname|full-id|clear]  choose a default model (tool defaults to image_gen for legacy names)",
+  "  /media-gen provider [rule] [channel1 channel2 ...|clear]  order channels for a short name, prefix* or *",
+  "  /media-gen default [channel]          list this channel first for * (legacy)",
+  "  /media-gen prefer [full-id|clear name] shortcut for an exact provider rule",
   "  /media-gen key [sk-...]               shortcut for `login openai`",
 ].join("\n")
 
@@ -61,7 +64,8 @@ const SUBCOMMANDS: readonly Completion[] = [
   { value: "key", label: "key", description: "Save an OpenAI API key" },
   { value: "logout", label: "logout", description: "Remove a stored credential" },
   { value: "default", label: "default", description: "Prioritize a channel for short names" },
-  { value: "model", label: "model", description: "Choose the default image model" },
+  { value: "model", label: "model", description: "Choose the default image or video model" },
+  { value: "provider", label: "provider", description: "Order channels for a short name, prefix* or *" },
   { value: "prefer", label: "prefer", description: "Choose a channel for one image model" },
 ]
 
@@ -76,13 +80,22 @@ const CHANNEL_TARGETS: readonly Completion[] = [
   ...LOGIN_TARGETS,
 ]
 
+const TOOLS = ["image_gen", "video_gen"] as const
+const CLEAR = { value: "clear", label: "clear", description: "Remove this preference" }
+
+type CatalogIds = Record<typeof TOOLS[number], string[]>
+
+function modelChoices(ids: string[]) {
+  return [...new Set(ids.map(shortName)), ...ids]
+}
+
 /**
  * Tab 补全。
  *
  * 收到的 `argumentText` 是**光标前的完整参数串**（例如 `"login c"`），而且返回项的 `value`
  * 会替换整串 —— 所以二级补全必须给出 `"login codex"`，只给 `"codex"` 会把前面的 `login` 吃掉。
  */
-export function completeImageGenArguments(argumentText: string): Completion[] | null {
+export function completeImageGenArguments(argumentText: string, catalog?: CatalogIds): Completion[] | null {
   const lastSpace = argumentText.lastIndexOf(" ")
 
   // 还没输入空格：补全子命令。
@@ -94,13 +107,35 @@ export function completeImageGenArguments(argumentText: string): Completion[] | 
   const head = argumentText.slice(0, lastSpace).trim()
   const partial = argumentText.slice(lastSpace + 1)
 
+  const [command, target, ...channels] = head.split(/\s+/)
   let targets: readonly Completion[]
-  switch (head) {
+  switch (command) {
+    case "model":
+      if (!target) targets = TOOLS.map(value => ({ value, label: value }))
+      else if ((target === "image_gen" || target === "video_gen") && !channels.length) {
+        targets = [...modelChoices(catalog?.[target] ?? []).map(value => ({ value, label: value })), CLEAR]
+      } else return null
+      break
+    case "provider": {
+      const ids = catalog ? [...catalog.image_gen, ...catalog.video_gen] : []
+      if (!target) {
+        targets = [{ value: "*", label: "*", description: "All model names" },
+          ...[...new Set(ids.map(shortName))].map(value => ({ value, label: value }))]
+      } else if (channels.includes("clear")) return null
+      else {
+        const paths = [...new Set(ids.map(channelPath))].filter(path => path.includes("/"))
+        targets = [...CHANNEL_TARGETS, ...paths.map(value => ({ value, label: value })), ...(channels.length ? [] : [CLEAR])]
+          .filter(item => !channels.includes(item.value))
+      }
+      break
+    }
     case "login":
     case "logout":
+      if (target) return null
       targets = LOGIN_TARGETS
       break
     case "default":
+      if (target) return null
       targets = CHANNEL_TARGETS
       break
     // `key` 后面是自由输入的密钥，不做补全。
@@ -132,6 +167,22 @@ async function statusText(options: ImageGenCommandOptions, ctx: ExtensionContext
   const lines = ["Available image models (in preference order):"]
   for (const warning of snapshot?.warnings ?? []) lines.push(`Warning: ${warning}`)
   lines.push(...selectionSummary(models, config))
+  const video = config.defaultModels?.video_gen
+  if (video) {
+    try {
+      const choice = snapshot && chooseModel(video, snapshot.videos.models.map(model => model.id), config)
+      lines.push(`Default video model: ${choice?.id ?? video}`)
+      if (choice?.warning) lines.push(`Warning: ${choice.warning}`)
+    } catch (error) {
+      if (!(error instanceof ImageGenError)) throw error
+      lines.push(`Default video model: ${video} (unavailable)`)
+    }
+  }
+  const rules = Object.entries(config.defaultProviders ?? {})
+  if (rules.length) {
+    lines.push("Provider rules:")
+    for (const [rule, channels] of rules) lines.push(`- ${rule} → ${channels.join(" -> ")}`)
+  }
   if (models.length === 0) lines.push("- none")
   for (const model of models) lines.push(`- ${describeModel(model)}`)
   if (snapshot) {
@@ -363,36 +414,151 @@ async function logout(
   }
 }
 
-async function setModelPreference(
-  options: ImageGenCommandOptions, ctx: ExtensionCommandContext, command: "model" | "prefer", args: string[],
-) {
+async function modelIds(options: ImageGenCommandOptions, ctx: ExtensionCommandContext, config: ImageGenConfig, tool: typeof TOOLS[number]) {
+  const snapshot = await options.refreshModels?.(ctx)
+  if (snapshot) return (tool === "image_gen" ? snapshot.images : snapshot.videos.models).map(model => model.id)
+  const deps = options.createDeps(ctx, config)
+  const models = tool === "image_gen"
+    ? await availableModels(options.channels, deps, config)
+    : (await discoverVideos(deps)).models
+  return models.map(model => model.id)
+}
+
+async function setModel(options: ImageGenCommandOptions, ctx: ExtensionCommandContext, args: string[]) {
+  let tool = args[0]
+  if (!tool) {
+    if (!ctx.hasUI) return ctx.ui.notify(USAGE, "warning")
+    tool = await ctx.ui.select("Choose a tool", [...TOOLS])
+    if (!tool) return
+  } else if (tool === "image_gen" || tool === "video_gen") {
+    args = args.slice(1)
+  } else {
+    tool = "image_gen" // 兼容 model <name>。
+  }
+  if ((tool !== "image_gen" && tool !== "video_gen") || args.length > 1 || (!args.length && !ctx.hasUI)) {
+    return ctx.ui.notify(USAGE, "warning")
+  }
   const config = await loadConfig()
-  const preferences = { ...config.modelChannels }
-  const models = await availableModels(options.channels, options.createDeps(ctx, config), config)
-  const ids = models.map(m => m.id)
-  const choices = command === "model"
-    ? [...new Set(ids.map(shortName)), ...ids, "clear"]
-    : [...ids, ...Object.keys(preferences).map(name => `clear ${name}`)]
+  let choice = args[0]
+  if (choice !== "clear") {
+    const ids = await modelIds(options, ctx, config, tool)
+    const choices = [...modelChoices(ids), "clear"]
+    choice ??= await ctx.ui.select(`Default model for ${tool} (short names follow provider rules)`, choices)
+    if (!choice) return
+    if (!choices.includes(choice)) return ctx.ui.notify(`Invalid selection. Use /media-gen model ${tool} to choose an available model.`, "warning")
+  }
+  const defaultModels = { ...(await loadConfig()).defaultModels }
+  if (choice === "clear") delete defaultModels[tool]
+  else defaultModels[tool] = choice
+  await updateConfig({ defaultModels })
+  ctx.ui.notify(choice === "clear" ? `Default model cleared for ${tool}.` : `Default model for ${tool}: ${choice}`, "info")
+}
+
+function channelPath(id: string) {
+  return id.slice(0, id.lastIndexOf("/"))
+}
+
+async function saveRule(rule: string, order: string[]) {
+  const config = await loadConfig()
+  const defaultProviders = { ...config.defaultProviders, [rule]: order }
+  if (order.length === 1 && order[0] === "clear") delete defaultProviders[rule]
+  await updateConfig({ defaultProviders })
+  return Object.hasOwn(defaultProviders, rule)
+    ? `${rule} → ${order.join(" -> ")}`
+    : `Channel preference cleared for ${rule}.`
+}
+
+async function setLegacyPreference(options: ImageGenCommandOptions, ctx: ExtensionCommandContext, args: string[]) {
+  const config = await loadConfig()
+  const ids = await modelIds(options, ctx, config, "image_gen")
+  const choices = [...ids, ...Object.keys(config.defaultProviders ?? {}).map(name => `clear ${name}`)]
   let choice = args.join(" ")
   if (!choice && ctx.hasUI && choices.length) {
-    choice = await ctx.ui.select(command === "model" ? "Default image model (short names follow channel preferences)" : "Preferred channel for a model", choices) ?? ""
+    choice = await ctx.ui.select("Preferred channel for a model", choices) ?? ""
     if (!choice) return
   }
-  if (!choices.includes(choice)) {
-    ctx.ui.notify(`Invalid selection. Use /media-gen ${command} to choose from available models.\n${USAGE}`, "warning")
-    return
+  if (!choices.includes(choice)) return ctx.ui.notify(USAGE, "warning")
+  const message = choice.startsWith("clear ")
+    ? await saveRule(choice.slice(6), ["clear"])
+    : await saveRule(shortName(choice), [channelPath(choice)])
+  ctx.ui.notify(message, "info")
+}
+
+async function editOrder(ctx: ExtensionCommandContext, rule: string, current: string[], available: string[]) {
+  if (ctx.mode !== "tui" || !ctx.ui.custom) {
+    const input = await ctx.ui.input(`Channels for ${rule} in priority order, separated by spaces (or clear)`, current.join(" "))
+    return input?.trim() ? input.trim().split(/\s+/) : undefined
   }
-  if (command === "model") {
-    await updateConfig({ defaultModel: choice === "clear" ? undefined : choice })
-    ctx.ui.notify(choice === "clear" ? "Default image model cleared." : `Default image model: ${choice}`, "info")
-  } else {
-    const clear = choice.startsWith("clear ")
-    const name = clear ? choice.slice(6) : shortName(choice)
-    if (clear) delete preferences[name]
-    const modelChannels = clear ? preferences : { ...preferences, [name]: choice.slice(0, choice.lastIndexOf("/")) }
-    await updateConfig({ modelChannels })
-    ctx.ui.notify(clear ? `Channel preference cleared for ${name}.` : `${name} → ${choice}`, "info")
+  const rows = [...new Set([...current, ...available, ...PROVIDER_IDS])]
+  const checked = new Set(current)
+  let index = 0
+  return ctx.ui.custom<string[] | undefined>((tui, theme, _bindings, done) => ({
+    invalidate() {},
+    render(width) {
+      const lines = [
+        theme.fg("accent", `Channel priority for ${rule}${checked.size ? "" : " — select at least one channel"}`),
+        "↑/↓ select · Space toggle · Shift+↑/↓ move · Enter save · Esc cancel",
+        ...rows.map((row, i) => {
+          const line = `${index === i ? "›" : " "} [${checked.has(row) ? "x" : " "}] ${row}`
+          return index === i ? theme.fg("accent", line) : line
+        }),
+      ]
+      return lines.map(line => truncateToWidth(line, width))
+    },
+    handleInput(data) {
+      if (matchesKey(data, "escape")) return done(undefined)
+      if (matchesKey(data, "enter")) {
+        if (checked.size) return done(rows.filter(row => checked.has(row)))
+        return
+      }
+      const row = rows[index]!
+      if (matchesKey(data, "space")) {
+        if (checked.has(row)) checked.delete(row)
+        else checked.add(row)
+      } else {
+        const move = matchesKey(data, "shift+up") || matchesKey(data, "shift+down")
+        const delta = matchesKey(data, "up") || matchesKey(data, "shift+up") ? -1
+          : matchesKey(data, "down") || matchesKey(data, "shift+down") ? 1 : 0
+        const next = index + delta
+        if (!delta || next < 0 || next >= rows.length) return
+        if (move) rows.splice(next, 0, ...rows.splice(index, 1))
+        index = next
+      }
+      tui.requestRender()
+    },
+  }))
+}
+
+async function setProvider(options: ImageGenCommandOptions, ctx: ExtensionCommandContext, args: string[]) {
+  let [rule, ...order] = args
+  if (!order.length) {
+    if (!ctx.hasUI) return ctx.ui.notify(USAGE, "warning")
+    const config = await loadConfig()
+    const rules = config.defaultProviders ?? {}
+    if (!rule) {
+      const add = "Add a rule"
+      const selected = await ctx.ui.select("Provider rules", [add, ...Object.keys(rules)])
+      if (!selected) return
+      rule = selected === add ? (await ctx.ui.input("Short name, prefix* or *", "gpt-image-*"))?.trim() : selected
+      if (!rule) return
+    }
+    const current = Object.hasOwn(rules, rule) ? rules[rule]! : []
+    if (current.length) {
+      const action = await ctx.ui.select(`${rule} → ${current.join(" -> ")}`, ["Edit channel order", "Remove rule"])
+      if (!action) return
+      if (action === "Remove rule") order = ["clear"]
+    }
+    if (!order.length) {
+      const snapshot = await options.refreshModels?.(ctx)
+      const ids = snapshot ? [...snapshot.images, ...snapshot.videos.models].map(model => model.id)
+        : (await Promise.all(TOOLS.map(tool => modelIds(options, ctx, config, tool)))).flat()
+      const edited = await editOrder(ctx, rule, current, ids.map(channelPath))
+      if (!edited) return
+      order = edited
+    }
   }
+  if (!rule) return ctx.ui.notify(USAGE, "warning")
+  ctx.ui.notify(await saveRule(rule, order), "info")
 }
 
 async function setDefault(
@@ -416,17 +582,31 @@ async function setDefault(
     if (provider === undefined) return
   }
   try {
-    await updateConfig({ defaultProvider: provider })
+    const previous = (await loadConfig()).defaultProviders?.["*"] ?? []
+    await saveRule("*", [...new Set([provider, ...previous, ...PROVIDER_IDS])])
     ctx.ui.notify(`Models from ${provider} will be listed first.`, "info")
   } catch (error) {
     ctx.ui.notify(error instanceof ImageGenError ? error.message : "Could not write the config.", "error")
   }
 }
 
-export function registerImageGenCommand(pi: ExtensionAPI, options: ImageGenCommandOptions): void {
+export function registerImageGenCommand(pi: ExtensionAPI, options: ImageGenCommandOptions) {
+  // 补全只读取最近的命令快照，按 Tab 时不请求网关。
+  let catalog: CatalogIds | undefined
+  const refresh = options.refreshModels
+  if (refresh) {
+    options = { ...options, refreshModels: async ctx => {
+      const snapshot = await refresh(ctx)
+      if (snapshot) catalog = {
+        image_gen: snapshot.images.map(model => model.id),
+        video_gen: snapshot.videos.models.map(model => model.id),
+      }
+      return snapshot
+    } }
+  }
   const command: Parameters<ExtensionAPI["registerCommand"]>[1] = {
-    description: "Show image and video models and manage image channels",
-    getArgumentCompletions: completeImageGenArguments,
+    description: "Show image and video models and manage default models and provider rules",
+    getArgumentCompletions: text => completeImageGenArguments(text, catalog),
     handler: async (args, ctx) => {
       const parts = args.trim().split(/\s+/).filter((part) => part.length > 0)
       const [subcommand, ...rest] = parts
@@ -469,8 +649,13 @@ export function registerImageGenCommand(pi: ExtensionAPI, options: ImageGenComma
             return
           }
           case "model":
+            await setModel(options, ctx, rest)
+            return
+          case "provider":
+            await setProvider(options, ctx, rest)
+            return
           case "prefer":
-            await setModelPreference(options, ctx, subcommand, rest)
+            await setLegacyPreference(options, ctx, rest)
             return
           case "default": {
             await setDefault(options, ctx, rest[0])
@@ -489,6 +674,7 @@ export function registerImageGenCommand(pi: ExtensionAPI, options: ImageGenComma
   }
   pi.registerCommand("media-gen", command)
   pi.registerCommand("image-gen", { ...command, description: "Alias for /media-gen" })
+  return options.refreshModels
 }
 
 export { USAGE as IMAGE_GEN_USAGE }

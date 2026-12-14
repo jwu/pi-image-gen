@@ -89,13 +89,13 @@ export default async function mediaGenExtension(pi: ExtensionAPI): Promise<void>
       if (!previous.includes(warning)) ctx.ui.notify(warning, "warning")
     }
     if (videos.models.length || videoRegistered) {
-      registerVideoGenTool(pi, createDeps, videos.models)
+      registerVideoGenTool(pi, createDeps, videos.models, config)
       videoRegistered = true
     }
     return { images, videos, warnings }
   }
-  pi.on("session_start", async (_event, ctx) => { await refreshModels(ctx) })
-  registerImageGenCommand(pi, { ...options, grokAuth, codexAuth, refreshModels })
+  const refreshCatalog = registerImageGenCommand(pi, { ...options, grokAuth, codexAuth, refreshModels })
+  pi.on("session_start", async (_event, ctx) => { await refreshCatalog?.(ctx) })
 }
 
 export { ImageGenAuthStore } from "./auth/store.ts"

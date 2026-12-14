@@ -1,3 +1,4 @@
+import { chooseModel, providerRank, providerRule, shortName, type ModelChoice } from "./preferences.ts"
 import type { ImageGenConfig } from "./config.ts"
 import { magpieCapabilities } from "./channels/magpie-params.ts"
 import { openAiImageCapabilities } from "./channels/openai.ts"
@@ -20,7 +21,9 @@ const DIRECT_MODELS = {
 }
 
 export function recommendationOrder(config: ImageGenConfig) {
+  const global = config.defaultProviders?.["*"] ?? []
   return [...new Set([
+    ...global.flatMap(path => PROVIDER_IDS.filter(id => path.split("/")[0] === id)),
     ...(config.defaultProvider ? [config.defaultProvider] : []),
     ...(config.providerOrder ?? []),
     ...PROVIDER_IDS,
@@ -54,31 +57,43 @@ export async function availableModels(
       return define(id)
     })
   }))
-  return groups.flat()
-}
-
-export function shortName(id: string): string {
-  return id.slice(id.lastIndexOf("/") + 1)
-}
-
-/** Full IDs always win. A saved channel is pinned even when that account goes offline. */
-export function selectedId(name: string, models: readonly ImageModelDefinition[], config: Pick<ImageGenConfig, "modelChannels">): string {
-  if (name.includes("/")) return name
-  const channels = config.modelChannels
-  if (channels && Object.hasOwn(channels, name)) return `${channels[name]}/${name}`
-  return models.find(m => shortName(m.id) === name)?.id ?? name
-}
-
-export function selectionSummary(models: readonly ImageModelDefinition[], config: Pick<ImageGenConfig, "modelChannels" | "defaultModel">): string[] {
-  const lines: string[] = []
-  const show = (name: string) => {
-    const id = selectedId(name, models, config)
-    return models.some(m => m.id === id) ? id : `${id} (unavailable)`
+  const models = groups.flat()
+  // Reorder only the positions occupied by each short name, preserving unrelated models.
+  const slots = new Map<string, number[]>()
+  models.forEach(({ id }, i) => {
+    const name = shortName(id)
+    if (!slots.has(name)) slots.set(name, [])
+    slots.get(name)!.push(i)
+  })
+  for (const [name, indices] of slots) {
+    const rule = providerRule(name, config)
+    if (!rule || indices.length < 2) continue
+    const ranked = indices.map(i => models[i]!).sort((a, b) => providerRank(a.id, rule) - providerRank(b.id, rule))
+    indices.forEach((index, i) => { models[index] = ranked[i]! })
   }
-  if (config.defaultModel) lines.push(`Default image model: ${show(config.defaultModel)}`)
-  const names = new Set([...models.map(m => shortName(m.id)), ...Object.keys(config.modelChannels ?? {})])
-  for (const name of names) {
-    if (Object.hasOwn(config.modelChannels ?? {}, name) || models.filter(m => shortName(m.id) === name).length > 1) {
+  return models
+}
+
+type Preferences = Pick<ImageGenConfig, "defaultModels" | "defaultProviders">
+
+export function selectionSummary(models: readonly ImageModelDefinition[], config: Preferences): string[] {
+  const lines: string[] = []
+  const ids = models.map(m => m.id)
+  const show = (name: string) => {
+    try {
+      const choice = chooseModel(name, ids, config)
+      return choice.id + (choice.needsConfirmation ? " (paid fallback requires confirmation)" : choice.warning ? " (fallback)" : "")
+    } catch (error) {
+      if (!(error instanceof ImageGenError)) throw error
+      const first = name.includes("/") ? undefined : providerRule(name, config)?.[0]
+      return `${first ? first + "/" : ""}${name} (unavailable)`
+    }
+  }
+  const defaultName = config.defaultModels?.image_gen
+  if (defaultName) lines.push(`Default image model: ${show(defaultName)}`)
+  const names = ids.map(shortName)
+  for (const name of new Set(names)) {
+    if (names.indexOf(name) !== names.lastIndexOf(name) || providerRule(name, config)) {
       lines.push(`${name} → ${show(name)}`)
     }
   }
@@ -89,11 +104,12 @@ export function resolveModel(
   id: string,
   models: readonly ImageModelDefinition[],
   channels: readonly Channel[],
-  config: Pick<ImageGenConfig, "modelChannels"> = {},
-): ImageModelDefinition {
-  id = selectedId(id, models, config)
+  config: Preferences = {},
+): ImageModelDefinition & Omit<ModelChoice, "id"> {
+  const choice = id.includes("/") ? { id } : chooseModel(id, models.map(m => m.id), config)
+  id = choice.id
   const model = models.find((candidate) => candidate.id === id)
-  if (model) return model
+  if (model) return { ...model, ...choice }
   const provider = id.split("/", 1)[0]
   const channel = channels.find((candidate) => candidate.id === provider)
   const hint = channel && !models.some((candidate) => candidate.channel.id === provider)

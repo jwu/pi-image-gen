@@ -53,7 +53,9 @@ async function setup(
     grokAuth?: GrokAuth
     codexAuth?: CodexAuth
     uiInput?: string | undefined
-    uiSelect?: string | undefined
+    uiSelect?: string | string[] | undefined
+    uiKeys?: string[]
+    videoIds?: string[]
     hasUI?: boolean
     /** 默认不真开浏览器。 */
     browserOpened?: boolean
@@ -77,6 +79,12 @@ async function setup(
     grokAuth,
     codexAuth,
     createDeps: (_ctx: ExtensionContext) => makeDeps({ store, grokAuth, codexAuth, env: process.env }),
+    ...(options.videoIds && {
+      refreshModels: async () => ({
+        images: [],
+        videos: { models: options.videoIds!.map(id => ({ id, firstFrame: true })), unsupported: [] },
+      }),
+    }),
     openBrowser: () => options.browserOpened ?? false,
   })
 
@@ -103,8 +111,16 @@ async function setup(
       },
       select: async () => {
         harness.inputCalls += 1
-        return options.uiSelect
+        return Array.isArray(options.uiSelect) ? options.uiSelect.shift() : options.uiSelect
       },
+      ...(options.uiKeys && {
+        custom: async (factory: Parameters<ExtensionContext["ui"]["custom"]>[0]) => {
+          let result: unknown
+          const component = await factory({ requestRender() {} } as never, {} as never, {} as never, value => { result = value })
+          for (const key of options.uiKeys!) component.handleInput?.(key)
+          return result
+        },
+      }),
       confirm: async () => true,
     },
     modelRegistry: {
@@ -258,7 +274,7 @@ describe("/media-gen default", () => {
   test("写入配置文件", async () => {
     const harness = await setup()
     await run(harness, "default grok")
-    expect((await writtenConfig())["defaultProvider"]).toBe("grok")
+    expect((await writtenConfig())["defaultProviders"]).toEqual({ "*": ["grok", "magpie", "codex", "openai"] })
   })
 
   test("未知通道不改动配置", async () => {
@@ -270,7 +286,99 @@ describe("/media-gen default", () => {
   test("无参数时用选择框", async () => {
     const harness = await setup({ uiSelect: "openai" })
     await run(harness, "default")
-    expect((await writtenConfig())["defaultProvider"]).toBe("openai")
+    expect((await writtenConfig())["defaultProviders"]).toEqual({ "*": ["openai", "magpie", "codex", "grok"] })
+  })
+})
+
+describe("/media-gen model", () => {
+  const video = "magpie/xai/grok-imagine-video"
+
+  test("交互先选工具再选模型，图片和视频默认值独立", async () => {
+    process.env["OPENAI_API_KEY"] = "test"
+    await run(await setup(), "model gpt-image-2")
+    const harness = await setup({ videoIds: [video], uiSelect: ["video_gen", "grok-imagine-video"] })
+    await run(harness, "model")
+    expect(harness.inputCalls).toBe(2)
+    expect((await writtenConfig())["defaultModels"]).toEqual({ image_gen: "gpt-image-2", video_gen: "grok-imagine-video" })
+    await run(harness, "status")
+    expect(lastMessage(harness)).toContain(`Default video model: ${video}`)
+    await run(harness, `model video_gen ${video}`)
+    await run(harness, "model clear")
+    expect((await writtenConfig())["defaultModels"]).toEqual({ video_gen: video })
+    await run(harness, "model video_gen clear")
+    expect((await writtenConfig())["defaultModels"]).toBeUndefined()
+  })
+
+  test("拒绝跨工具模型，取消不覆盖配置", async () => {
+    process.env["OPENAI_API_KEY"] = "test"
+    const harness = await setup({ uiSelect: ["image_gen"] })
+    await run(harness, "model image_gen openai/gpt-image-2")
+    await run(harness, `model image_gen ${video}`)
+    expect(lastMessage(harness)).toContain("Invalid selection")
+    await run(harness, "model")
+    expect((await writtenConfig())["defaultModels"]).toEqual({ image_gen: "openai/gpt-image-2" })
+  })
+
+  test("按最近目录补全当前工具的短名、完整 ID 和子通道", async () => {
+    const harness = await setup({ videoIds: ["magpie/xai/grok-imagine-video"] })
+    await run(harness, "status")
+    const complete = async (text: string) => (await harness.command.getArgumentCompletions?.(text))?.map(item => item.value)
+    expect(await complete("model video_gen ")).toEqual([
+      "model video_gen grok-imagine-video", "model video_gen magpie/xai/grok-imagine-video", "model video_gen clear",
+    ])
+    expect(await complete("model image_gen grok")).toBeUndefined()
+    expect(await complete("provider grok-* magpie/")).toEqual(["provider grok-* magpie/xai"])
+  })
+
+  test("非交互时缺参数提示用法", async () => {
+    const harness = await setup({ hasUI: false })
+    for (const args of ["model", "model video_gen", "provider", "provider *"]) {
+      await run(harness, args)
+      expect(lastMessage(harness)).toContain("Usage")
+    }
+    expect(harness.inputCalls).toBe(0)
+  })
+})
+
+describe("/media-gen provider", () => {
+  test("保存全局、前缀、精确规则，旧别名保留其他规则及顺序", async () => {
+    process.env["OPENAI_API_KEY"] = "test"
+    const harness = await setup()
+    await run(harness, "provider * grok magpie openai codex")
+    await run(harness, "provider gpt-* magpie/codex openai")
+    await run(harness, "prefer openai/gpt-image-2")
+    await run(harness, "default openai")
+    expect((await writtenConfig())["defaultProviders"]).toEqual({
+      "*": ["openai", "grok", "magpie", "codex"], "gpt-*": ["magpie/codex", "openai"], "gpt-image-2": ["openai"],
+    })
+    await run(harness, "status")
+    expect(lastMessage(harness)).toContain("gpt-* → magpie/codex -> openai")
+    await run(harness, "prefer clear gpt-image-2")
+    await run(harness, "provider * clear")
+    expect((await writtenConfig())["defaultProviders"]).toEqual({ "gpt-*": ["magpie/codex", "openai"] })
+  })
+
+  test("交互添加、Shift+方向键调整优先级、取消和删除", async () => {
+    const harness = await setup({
+      uiSelect: ["Add a rule", "grok-*", "Remove rule"], uiInput: "grok-*", videoIds: [],
+      uiKeys: [" ", "\x1b[B", " ", "\x1b[1;2A", "\r"],
+    })
+    await run(harness, "provider")
+    expect((await writtenConfig())["defaultProviders"]).toEqual({ "grok-*": ["codex", "magpie"] })
+    await run(await setup({ uiSelect: "Edit channel order", uiKeys: [" ", "\x1b"], videoIds: [] }), "provider grok-*")
+    expect((await writtenConfig())["defaultProviders"]).toEqual({ "grok-*": ["codex", "magpie"] })
+    await run(harness, "provider")
+    expect((await writtenConfig())["defaultProviders"]).toBeUndefined()
+  })
+
+  test("无效规则和通道不会覆盖文件", async () => {
+    const harness = await setup()
+    await run(harness, "provider * magpie")
+    for (const args of ["g*pt codex", "* invalid", "* openai openai", "* clear codex"]) {
+      await run(harness, `provider ${args}`)
+      expect(harness.notifications.at(-1)?.type).toBe("error")
+      expect((await writtenConfig())["defaultProviders"]).toEqual({ "*": ["magpie"] })
+    }
   })
 })
 
@@ -430,7 +538,7 @@ describe("completeImageGenArguments（Tab 补全）", () => {
     (completeImageGenArguments(text) ?? []).map((item) => item.value)
 
   test("空输入列出全部子命令", () => {
-    expect(values("")).toEqual(["status", "login", "key", "logout", "default", "model", "prefer"])
+    expect(values("")).toEqual(["status", "login", "key", "logout", "default", "model", "provider", "prefer"])
   })
 
   test("按前缀筛子命令，无匹配时返回 null", () => {
@@ -452,6 +560,15 @@ describe("completeImageGenArguments（Tab 补全）", () => {
     expect(values("logout ")).toEqual(["logout codex", "logout grok", "logout openai"])
     expect(values("default m")).toEqual(["default magpie"])
     expect(values("default g")).toEqual(["default grok"])
+  })
+
+  test("补全工具和规则，排除已列出的通道", () => {
+    expect(values("model ")).toEqual(["model image_gen", "model video_gen"])
+    expect(values("model video_gen cl")).toEqual(["model video_gen clear"])
+    expect(values("provider ")).toContain("provider *")
+    expect(values("provider grok-* grok ")).toEqual(["provider grok-* grok magpie", "provider grok-* grok codex", "provider grok-* grok openai"])
+    expect(values("provider * cl")).toEqual(["provider * clear"])
+    expect(values("provider * clear ")).toEqual([])
   })
 
   test("key 后面是自由输入，不补全", () => {

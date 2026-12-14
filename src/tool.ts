@@ -9,7 +9,8 @@ import type { JsonObject, JsonValue } from "@earendil-works/pi-ai"
 import { Text } from "@earendil-works/pi-tui"
 import { Type, type Static } from "typebox"
 import { PROVIDER_IDS, type Channel, type ChannelDeps } from "./channels/types.ts"
-import { describeModel, selectionSummary, shortName, type ImageModelDefinition } from "./models.ts"
+import { shortName } from "./preferences.ts"
+import { describeModel, selectionSummary, type ImageModelDefinition } from "./models.ts"
 import { runGeneration, type GenerationResult } from "./runner.ts"
 import { loadConfig, type ImageGenConfig } from "./config.ts"
 import { detectImageMime } from "./util/image.ts"
@@ -34,13 +35,13 @@ function stringEnum<T extends readonly string[]>(
   return Type.Unsafe<T[number]>({ type: "string", enum: [...values], ...options })
 }
 
-type Preferences = Pick<ImageGenConfig, "defaultModel" | "modelChannels">
+type Preferences = Pick<ImageGenConfig, "defaultModels" | "defaultProviders">
 
 function description(models: readonly ImageModelDefinition[], warnings: readonly string[], config: Preferences): string {
   const list = models.length > 0
     ? models.map((model) => `- ${describeModel(model)}`).join("\n")
     : "No models discovered yet. Run /media-gen to check available models and sign-in options."
-  return `Generate or edit images. ${config.defaultModel ? "Omit model unless the user chooses one." : "Choose a model."} Use the short name for the preferred channel or a full ID to override it.
+  return `Generate or edit images. ${config.defaultModels?.image_gen ? "Omit model unless the user chooses one." : "Choose a model."} Use short names for channel preferences. Only override with a full ID when the user specifies a channel. Never bypass a declined paid fallback.
 ${selectionSummary(models, config).join("\n")}
 Models are listed in preference order. Only pass the generation options listed for that model.
 ${list}${warnings.map(w => `\nWarning: ${w}`).join("")}
@@ -63,7 +64,7 @@ function parametersFor(models: readonly ImageModelDefinition[], config: Preferen
         maxLength: 12_000,
         description: "What to draw. Be specific about subject, style, composition, and lighting.",
       }),
-      model: config.defaultModel ? Type.Optional(model) : model,
+      model: config.defaultModels?.image_gen ? Type.Optional(model) : model,
       n: Type.Optional(
         Type.Integer({
           minimum: 1,
@@ -439,6 +440,8 @@ export function registerImageGenTool(
             ...(params.outputPath !== undefined ? { outputPath: params.outputPath } : {}),
           },
           cwd: ctx.cwd,
+          confirmPaidFallback: async warning => ctx.hasUI && ctx.ui.confirm("Use a paid API?", warning, { signal }),
+          notifyFallback: warning => { if (ctx.hasUI) ctx.ui.notify(warning, "warning") },
           onPartialImage: ({ index, image }) => {
             const mimeType = detectImageMime(image)
             if (!onUpdate || !mimeType) return

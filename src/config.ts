@@ -11,7 +11,9 @@ import { mediaFilePath } from "./paths.ts"
 import { PROVIDER_IDS, type ProviderId } from "./channels/types.ts"
 
 export interface ImageGenConfig {
-  /** 优先展示该通道的模型。 */
+  defaultModels?: Partial<Record<"image_gen" | "video_gen", string>>
+  defaultProviders?: Record<string, string[]>
+  /** 兼容旧配置输入，读取后统一为 defaultModels 和 defaultProviders。 */
   defaultProvider?: ProviderId
   defaultModel?: string
   modelChannels?: Record<string, string>
@@ -66,6 +68,8 @@ export function parseConfig(value: unknown, path: string): ImageGenConfig {
   const config = defaultConfig()
 
   const known = new Set([
+    "defaultModels",
+    "defaultProviders",
     "defaultProvider",
     "defaultModel",
     "modelChannels",
@@ -81,38 +85,54 @@ export function parseConfig(value: unknown, path: string): ImageGenConfig {
     if (!known.has(key)) throw new ImageGenError(`config.json has an unknown field: ${key}`)
   }
 
-  const validName = (name: string) => /^[^/\s]+$/.test(name)
-  const validChannel = (path: string) => {
+  const validName = (name: string) => /^[^/*\s]+$/.test(name)
+  const validChannel = (path: unknown): path is string => {
+    if (typeof path !== "string") return false
     const [provider, ...segments] = path.split("/")
     return PROVIDER_IDS.some(id => id === provider) && segments.every(validName)
   }
-  const model = value["defaultModel"]
-  if (model !== undefined) {
-    if (typeof model !== "string" || !(validName(model) || (model.includes("/") && validChannel(model)))) {
-      throw new ImageGenError("config.json: defaultModel must be a short model name or full model ID.")
+  const checkModel = (id: unknown, field: string) => {
+    if (typeof id !== "string" || (!validName(id) && !validChannel(id))) {
+      throw new ImageGenError(`config.json: ${field} must be a short model name or full model ID.`)
     }
-    config.defaultModel = model
+    return id
   }
-  const preferences = value["modelChannels"]
-  if (preferences !== undefined) {
-    if (!isRecord(preferences)) throw new ImageGenError("config.json: modelChannels must be an object.")
-    for (const [name, channel] of Object.entries(preferences)) {
-      if (!validName(name) || typeof channel !== "string" || !validChannel(channel)) {
-        throw new ImageGenError("config.json: modelChannels must map short names to channel paths such as magpie/codex.")
-      }
+  const defaults = value["defaultModels"]
+  if (defaults !== undefined && !isRecord(defaults)) throw new ImageGenError("config.json: defaultModels must be an object.")
+  if (value["defaultModel"] !== undefined) {
+    config.defaultModels = { image_gen: checkModel(value["defaultModel"], "defaultModel") }
+  }
+  for (const [tool, id] of Object.entries(defaults ?? {})) {
+    if (tool !== "image_gen" && tool !== "video_gen") throw new ImageGenError(`config.json: unknown defaultModels tool: ${tool}.`)
+    config.defaultModels ??= {}
+    config.defaultModels[tool] = checkModel(id, `defaultModels.${tool}`)
+  }
+
+  // Convert old pins to single-choice lists. New entries override matching legacy rules.
+  const rules = new Map<string, string[]>()
+  const oldOrder = value["providerOrder"]
+  if (oldOrder !== undefined && !Array.isArray(oldOrder)) throw new ImageGenError("config.json: providerOrder must be an array.")
+  if (value["defaultProvider"] !== undefined || oldOrder !== undefined) {
+    const first = value["defaultProvider"] === undefined ? [] : [parseProviderId(value["defaultProvider"], "defaultProvider")]
+    const rest = (oldOrder ?? []).map((p, i) => parseProviderId(p, `providerOrder[${i}]`))
+    rules.set("*", [...new Set([...first, ...rest, ...PROVIDER_IDS])])
+  }
+  const legacy = value["modelChannels"]
+  if (legacy !== undefined && !isRecord(legacy)) throw new ImageGenError("config.json: modelChannels must be an object.")
+  for (const [name, provider] of Object.entries(legacy ?? {})) {
+    if (!validName(name) || !validChannel(provider)) throw new ImageGenError("config.json: invalid modelChannels entry.")
+    rules.set(name, [provider])
+  }
+  const providers = value["defaultProviders"]
+  if (providers !== undefined && !isRecord(providers)) throw new ImageGenError("config.json: defaultProviders must be an object.")
+  for (const [key, list] of Object.entries(providers ?? {})) {
+    if (!/^(?:[^/*\s]+\*?|\*)$/.test(key) || !Array.isArray(list) || !list.length ||
+        !list.every(validChannel) || new Set(list).size !== list.length) {
+      throw new ImageGenError(`config.json: defaultProviders.${key} requires a model name or trailing * and a nonempty array of unique channel paths.`)
     }
-    config.modelChannels = { ...preferences } as Record<string, string>
+    rules.set(key, [...list])
   }
-  if (value["defaultProvider"] !== undefined) {
-    config.defaultProvider = parseProviderId(value["defaultProvider"], "defaultProvider")
-  }
-  if (value["providerOrder"] !== undefined) {
-    const order = value["providerOrder"]
-    if (!Array.isArray(order)) throw new ImageGenError("config.json: providerOrder must be an array.")
-    config.providerOrder = order.map((entry, index) =>
-      parseProviderId(entry, `providerOrder[${index}]`),
-    )
-  }
+  if (rules.size) config.defaultProviders = Object.fromEntries(rules)
   if (value["outputDir"] !== undefined) {
     const outputDir = value["outputDir"]
     if (typeof outputDir !== "string" || outputDir.trim().length === 0) {

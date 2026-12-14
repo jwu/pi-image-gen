@@ -103,14 +103,35 @@ describe("runGeneration", () => {
     const run = (model?: string) => runGeneration({ ...base, request: { prompt: "cat", model } })
     expect((await run()).model).toBe("openai/gpt-image-2")
     expect((await run("codex/gpt-image-2")).model).toBe("codex/gpt-image-2")
-    config.defaultModel = "codex/gpt-image-2"
+    config.defaultModels = { image_gen: "codex/gpt-image-2" }
     expect((await run()).model).toBe("codex/gpt-image-2")
     expect((await run("gpt-image-2")).model).toBe("openai/gpt-image-2")
-    config.modelChannels = { "gpt-image-2": "magpie/openai" }
+    config.defaultProviders = { "gpt-image-2": ["magpie/openai"] }
     await expect(run("gpt-image-2")).rejects.toThrow("magpie/openai/gpt-image-2 is unavailable")
-    config.modelChannels = {}
+    config.defaultProviders = {}
     expect((await run("gpt-image-2")).model).toBe("codex/gpt-image-2")
     await expect(run(" ")).rejects.toThrow("model is required")
+  })
+
+  test("切换到付费渠道须确认，拒绝或无 UI 时不发送请求，失败后不重试", async () => {
+    const config = parseConfig({
+      defaultModels: { image_gen: "gpt-image-2" },
+      defaultProviders: { "gpt-*": ["magpie/codex", "openai"] },
+    }, "config.json")
+    const channel = outputChannel("openai")
+    const generate = channel.generate
+    let calls = 0
+    channel.generate = async (...args) => { calls++; return generate(...args) }
+    const base = { cwd: await workspace(), config, request: { prompt: "cat" }, channels: [channel], deps: makeDeps() }
+    await expect(runGeneration(base)).rejects.toThrow("not approved")
+    await expect(runGeneration({ ...base, confirmPaidFallback: async () => false })).rejects.toThrow("not approved")
+    expect(calls).toBe(0)
+    const approved = { ...base, confirmPaidFallback: async (message: string) => message.includes("openai/gpt-image-2") }
+    expect((await runGeneration(approved)).warnings[0]).toContain("API charges")
+    expect(calls).toBe(1)
+    channel.generate = async () => { calls++; throw new Error("failed") }
+    await expect(runGeneration(approved)).rejects.toThrow("failed")
+    expect(calls).toBe(2)
   })
 
   test("拒绝无效的默认模型和渠道路径", () => {
