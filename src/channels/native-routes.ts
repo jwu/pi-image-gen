@@ -11,8 +11,9 @@ export interface NativeRoute {
 export type NativeRoutes = Partial<Record<NativeProvider, NativeRoute>>
 
 /** Only the provider's read-only catalog is probed. Image permissions can still differ. */
-async function probe(deps: ChannelDeps, provider: NativeProvider, baseUrl: string, forceNative: boolean): Promise<NativeRoute> {
-  const signal = AbortSignal.timeout(3500)
+async function probe(deps: ChannelDeps, provider: NativeProvider, baseUrl: string, forceNative: boolean, parent?: AbortSignal): Promise<NativeRoute> {
+  const timeout = AbortSignal.timeout(3500)
+  const signal = parent ? AbortSignal.any([parent, timeout]) : timeout
   const name = provider === "openai" ? "OpenAI" : "xAI"
   const limits = provider === "openai"
     ? "Standard Images selected (n≤4, no streaming, moderation or safetyIdentifier)."
@@ -44,7 +45,7 @@ async function probe(deps: ChannelDeps, provider: NativeProvider, baseUrl: strin
 
 export async function discoverNativeRoutes(deps: ChannelDeps, models: readonly {
   id: string; baseUrl: string; input: readonly string[]
-}[], openAiPreference?: boolean): Promise<NativeRoutes> {
+}[], openAiPreference?: boolean, signal?: AbortSignal): Promise<NativeRoutes> {
   const routes: NativeRoutes = {}
   await Promise.all((["openai", "xai"] as const).map(async provider => {
     const model = models.find(m => magpieCapabilities(m, magpieChannel.capabilities).magpieApi === provider)
@@ -53,7 +54,7 @@ export async function discoverNativeRoutes(deps: ChannelDeps, models: readonly {
       routes.openai = { native: false }
       return
     }
-    routes[provider] = await probe(deps, provider, model.baseUrl, provider === "openai" && openAiPreference === true)
+    routes[provider] = await probe(deps, provider, model.baseUrl, provider === "openai" && openAiPreference === true, signal)
   }))
   return routes
 }

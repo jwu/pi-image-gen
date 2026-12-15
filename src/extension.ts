@@ -7,6 +7,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { CodexAuth } from "./auth/codex.ts"
 import { GrokAuth } from "./auth/grok.ts"
 import { ImageGenAuthStore } from "./auth/store.ts"
+import { catalogKey, readCatalog, writeCatalog } from "./catalog-cache.ts"
 import { codexChannel } from "./channels/codex.ts"
 import { grokChannel } from "./channels/grok.ts"
 import { discoverNativeRoutes, routeWarnings, type NativeRoutes } from "./channels/native-routes.ts"
@@ -69,21 +70,38 @@ export default async function mediaGenExtension(pi: ExtensionAPI): Promise<void>
     sleep,
   })
 
-  const options = { channels, store, createDeps }
+  let background: Promise<void> | undefined
+  let active: AbortController | undefined
+  const options = { channels, store, createDeps, waitForDiscovery: async () => { await background } }
   registerImageGenTool(pi, options)
   // session_start 时其它扩展已经完成了 provider 注册。
   let videoRegistered = false
-  const refreshModels = async (ctx: ExtensionContext) => {
+  const refreshModels = async (ctx: ExtensionContext, localOnly = false) => {
+    // A command, reload or shutdown supersedes any pending startup discovery.
+    active?.abort()
+    active = new AbortController()
+    const { signal } = active
     const config = await loadConfig().catch(() => defaultConfig())
     const deps = createDeps(ctx, config)
-    const [nextRoutes, videos] = await Promise.all([
-      getMagpieModels(deps).catch(() => []).then(models => discoverNativeRoutes(deps, models, config.magpieOpenAiNative)),
-      discoverVideos(deps),
-    ])
+    const models = await getMagpieModels(deps, signal).catch(() => [])
+    if (signal.aborted) return
+    const key = catalogKey(deps, models, config.magpieOpenAiNative).catch(() => undefined)
+    const cached = localOnly ? await readCatalog(await key) : undefined
+    const [nextRoutes, videos] = localOnly
+      ? [cached?.routes ?? {}, cached?.videos ?? { models: [], unsupported: [] }] as const
+      : await Promise.all([
+        discoverNativeRoutes(deps, models, config.magpieOpenAiNative, signal),
+        discoverVideos(deps, signal),
+      ])
+    if (signal.aborted) return
     const warnings = routeWarnings(nextRoutes)
     const previous = routeWarnings(routes)
+    const images = await availableModels(channels, {
+      ...deps, nativeRoutes: nextRoutes,
+      magpieOpenAiNative: config.magpieOpenAiNative ?? nextRoutes.openai?.native ?? false,
+    }, config, signal, models)
+    if (signal.aborted) return
     routes = nextRoutes
-    const images = await availableModels(channels, createDeps(ctx, config), config)
     registerImageGenTool(pi, options, images, warnings, config)
     for (const warning of warnings) {
       if (!previous.includes(warning)) ctx.ui.notify(warning, "warning")
@@ -92,10 +110,24 @@ export default async function mediaGenExtension(pi: ExtensionAPI): Promise<void>
       registerVideoGenTool(pi, createDeps, videos.models, config)
       videoRegistered = true
     }
-    return { images, videos, warnings }
+    if (!localOnly) {
+      const fingerprint = await key
+      if (fingerprint && !signal.aborted) await writeCatalog(fingerprint, nextRoutes, videos, signal)
+    }
+    if (!signal.aborted) return { images, videos, warnings }
   }
   const refreshCatalog = registerImageGenCommand(pi, { ...options, grokAuth, codexAuth, refreshModels })
-  pi.on("session_start", async (_event, ctx) => { await refreshCatalog?.(ctx) })
+  pi.on("session_start", async (_event, ctx) => {
+    if (!refreshCatalog) return
+    const initial = await refreshCatalog(ctx, true)
+    if (!initial || /^(1|true|yes)$/i.test(process.env.PI_OFFLINE?.trim() ?? "")) return
+    const pending = refreshCatalog(ctx)
+    const controller = active
+    background = pending.then(() => {}, () => {
+      if (!controller?.signal.aborted) ctx.ui.notify("Media catalog refresh failed. Run /media-gen to retry.", "warning")
+    })
+  })
+  pi.on("session_shutdown", () => { active?.abort() })
 }
 
 export { ImageGenAuthStore } from "./auth/store.ts"

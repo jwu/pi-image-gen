@@ -9,6 +9,10 @@ const supported = new Set([
   "xai/grok-imagine-video-1.5",
   "xai/grok-imagine-video-1.5-lite",
 ])
+export function isSupportedVideoId(id: unknown): id is string {
+  return typeof id === "string" && id.startsWith("magpie/") && supported.has(id.slice("magpie/".length))
+}
+
 export const VIDEO_SIZES = ["1280x720", "720x1280"]
 const CONNECTION_HINT = "Connect Magpie Images to Pi and reload Pi to use video generation."
 
@@ -163,8 +167,8 @@ export class VideoGateway {
 }
 
 /** 视频目录查询失败不影响图片工具。 */
-export async function discoverVideos(deps: ChannelDeps): Promise<VideoCatalog> {
-  const timeout = withTimeout(3000, undefined)
+export async function discoverVideos(deps: ChannelDeps, signal?: AbortSignal): Promise<VideoCatalog> {
+  const timeout = withTimeout(3000, signal)
   try {
     const gateway = await VideoGateway.connect(deps, timeout.signal)
     return await gateway.models(timeout.signal)

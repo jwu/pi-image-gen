@@ -81,7 +81,7 @@ video_gen({ jobId: "<上次返回的网关 id>", outputPath: "generated/cat.mp4"
 
 - `src/channels/magpie.ts` 中提取网关地址和请求头解析，沿用 `getProviderAuth("magpie-images")`，地址优先用 `auth.baseUrl`，其次用该 provider 注册的模型地址。缺少认证或地址时明确提示配置 Pi 的 Magpie 连接，不猜端口。首版因此依赖 `magpie-images` 注册，单独启用视频但没有这个 provider 的环境暂无法接入。
 - `src/video/magpie.ts` 负责目录、能力、请求转换和响应校验。`src/video/runner.ts` 负责等待、续查和下载调度。`src/video/file.ts` 检查文件头和长度，用同目录硬链接发布完整文件。图片和视频共用 `src/util/concurrency.ts` 的并发限制。复用 `src/util/image.ts`、`src/util/limits.ts` 和可注入的 `fetch`、`sleep`、时钟。单独处理 429 响应头和视频流，避免经过图片 JSON 解析器。
-- `src/video/tool.ts` 定义参数、进度与结构化结果。在 `src/extension.ts` 的 `session_start` 和 `/media-gen` 刷新时独立查询视频目录，发现请求限时 3 秒。首次发现可用模型时注册工具，后续目录清空时已注册工具仅允许续查。重载后若没有可用模型，需恢复连接和模型目录才能再次使用工具。每次新建前重新核对目录，发现失败时禁止提交。命令状态区分无连接、查询失败、无适配模型，并与工具共享同一份刷新结果。视频发现失败不影响图片工具，保留 `/image-gen` 别名和现有图片配置。
+- `src/video/tool.ts` 定义参数、进度与结构化结果。会话启动时先加载本地图片模型及匹配的路由和视频缓存（`src/catalog-cache.ts`），再在后台并行刷新原生路由与视频目录。离线启动跳过后台刷新。手动执行 `/media-gen` 会取消正在进行的探测并等待新目录。发现请求限时 3 秒。首次发现可用模型时注册工具，后续目录清空时已注册工具仅允许续查。重载后若没有可用模型，需恢复连接和模型目录才能再次使用工具。每次新建前重新核对目录，发现失败时禁止提交。命令状态区分无连接、查询失败、无适配模型，并与工具共享同一份刷新结果。视频发现失败不影响图片工具，保留 `/image-gen` 别名和现有图片配置。
 
 ### 0.5.0 验收
 

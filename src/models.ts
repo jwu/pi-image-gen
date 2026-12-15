@@ -36,6 +36,7 @@ export async function availableModels(
   deps: ChannelDeps,
   config: ImageGenConfig,
   signal?: AbortSignal,
+  registeredImages?: Awaited<ReturnType<typeof getMagpieModels>>,
 ): Promise<ImageModelDefinition[]> {
   const order = recommendationOrder(config)
   const sorted = [...channels].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
@@ -44,7 +45,7 @@ export async function availableModels(
       id: `${channel.id}/${modelId}`, modelId, channel, capabilities,
     })
     if (channel.id === "magpie") {
-      const models = await getMagpieModels(deps, signal).catch(() => [])
+      const models = registeredImages ?? await getMagpieModels(deps, signal).catch(() => [])
       return models.map((model) => define(model.id, magpieCapabilities(model, channel.capabilities, deps.magpieOpenAiNative, deps.nativeRoutes?.xai?.native)))
     }
     if (!await channel.isConfigured(deps).catch(() => false)) return []

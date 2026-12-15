@@ -166,6 +166,7 @@ export interface ImageGenDetails {
 }
 
 export interface ImageGenToolOptions {
+  waitForDiscovery?: () => Promise<void>
   channels: readonly Channel[]
   store: ImageGenAuthStore
   createDeps: (ctx: ExtensionContext, config: ImageGenConfig) => ChannelDeps
@@ -415,6 +416,7 @@ export function registerImageGenTool(
       }
 
       try {
+        await options.waitForDiscovery?.()
         const deps = options.createDeps(ctx, config)
         const result = await runGeneration({
           request: {

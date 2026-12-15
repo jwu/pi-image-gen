@@ -56,6 +56,7 @@ await writeFile(join(temp, "image-gen", "auth.json"), JSON.stringify({
   version: 1, providers: { openai: { type: "api_key", key: "mock-legacy-key" } },
 }))
 delete process.env["OPENAI_API_KEY"]
+delete process.env["PI_OFFLINE"]
 
 const result = await loadExtensions(
   [extensionPath],
@@ -134,14 +135,32 @@ try {
   }
   const tool = () => extension.tools.get("image_gen")!.definition
   const models = () => tool().parameters.properties.model.enum?.filter(id => id.includes('/'))
-  for (const handler of extension.handlers.get("session_start") ?? []) {
-    await handler({ type: "session_start", reason: "startup" }, ctx)
+  // A stalled gateway must not hold session_start. A manual refresh supersedes it.
+  const fetchCatalog = globalThis.fetch
+  let pendingSignal: AbortSignal | undefined
+  const started = Promise.withResolvers<void>()
+  globalThis.fetch = (async (_url, init) => {
+    pendingSignal = init!.signal!
+    started.resolve()
+    return new Promise<Response>((_, reject) => {
+      pendingSignal!.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
+    })
+  }) as typeof fetch
+  const start = async () => {
+    for (const handler of extension.handlers.get("session_start") ?? []) {
+      await handler({ type: "session_start", reason: "startup" }, ctx)
+    }
   }
+  await start()
+  await started.promise
+  assert.equal(pendingSignal?.aborted, false)
+  globalThis.fetch = fetchCatalog
   assert.deepEqual(models(), ["magpie/codex/example", "openai/gpt-image-2"])
   assert.equal(JSON.parse(await readFile(join(temp, "media-gen", "config.json"), "utf8")).inlineImages, 2)
   assert.match(tool().description, /magpie\/codex\/example .*text only/)
   const command = extension.commands.get("media-gen")!
   await extension.commands.get("image-gen")!.handler("logout openai", ctx)
+  assert.equal(pendingSignal?.aborted, true)
   assert.deepEqual(models(), ["magpie/codex/example"])
   await command.handler("login openai sk-smoke-test", ctx)
   assert.deepEqual(models(), ["magpie/codex/example", "openai/gpt-image-2"])
@@ -160,6 +179,24 @@ try {
   await command.handler("status", ctx)
   assert.equal(discoveryCalls, before + 1)
   assert(status.includes("magpie/" + videoId))
+  const cache = join(temp, "media-gen", "catalog.json")
+  assert.doesNotMatch(await readFile(cache, "utf8"), /mock-token|gateway\.example/)
+  process.env.PI_OFFLINE = "1"
+  const calls = discoveryCalls
+  const auth = ctx.modelRegistry.getProviderAuth
+  ctx.modelRegistry.getProviderAuth = async () => ({ auth: { apiKey: "different-account" } })
+  await start()
+  assert(!("model" in extension.tools.get("video_gen")!.definition.parameters.properties))
+  ctx.modelRegistry.getProviderAuth = auth
+  await start()
+  assert(extension.tools.get("video_gen")!.definition.parameters.properties.model.enum?.includes(videoId.split("/")[1]!))
+  assert.equal(discoveryCalls, calls)
+  await writeFile(cache, "invalid")
+  await start()
+  assert(!("model" in extension.tools.get("video_gen")!.definition.parameters.properties))
+  await command.handler("status", ctx)
+  assert.equal(discoveryCalls, calls + 1)
+  delete process.env.PI_OFFLINE
   await command.handler("provider grok-* magpie/xai grok", ctx)
   await command.handler("model video_gen grok-imagine-video", ctx)
   const video = extension.tools.get("video_gen")!.definition
@@ -234,7 +271,23 @@ try {
     assert(!status.includes("check failed"))
     assert.equal((await readFile(edit.structuredContent.paths[0]!)).toString("ascii", 8, 12), "WEBP")
   }
-  console.log("✓ Pi loading, migration, aliases, completion, model discovery and mocked image/video generation passed.")
+  // A fresh background result updates both tools and the next offline startup.
+  videos = true
+  const expired = { ...JSON.parse(await readFile(cache, "utf8")), savedAt: 0 }
+  await writeFile(cache, JSON.stringify(expired))
+  await start()
+  assert(!tool().description.includes("partialImages"))
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (JSON.parse(await readFile(cache, "utf8")).savedAt > 0) break
+    await Bun.sleep(10)
+  }
+  assert.match(tool().description, /partialImages/)
+  assert(extension.tools.get("video_gen")!.definition.parameters.properties.model.enum?.includes(`magpie/${videoId}`))
+  process.env.PI_OFFLINE = "yes"
+  await start()
+  assert.match(tool().description, /partialImages/)
+  assert(extension.tools.get("video_gen")!.definition.parameters.properties.model.enum?.includes(`magpie/${videoId}`))
+  console.log("✓ Pi loading, migration, aliases, completion, background discovery, offline cache and mocked image/video generation passed.")
 } finally {
   globalThis.fetch = originalFetch
   await rm(temp, { recursive: true, force: true })

@@ -28,7 +28,7 @@ export interface ImageGenCommandOptions {
   createDeps: (ctx: ExtensionContext, config: ImageGenConfig) => ChannelDeps
   /** 打开授权链接。测试注入假实现，避免真去启动浏览器。 */
   openBrowser?: (url: string) => boolean
-  refreshModels?: (ctx: ExtensionContext) => Promise<{ images: ImageModelDefinition[]; videos: VideoCatalog; warnings?: string[] } | void>
+  refreshModels?: (ctx: ExtensionContext, localOnly?: boolean) => Promise<{ images: ImageModelDefinition[]; videos: VideoCatalog; warnings?: string[] } | void>
 }
 
 const USAGE = [
@@ -595,8 +595,8 @@ export function registerImageGenCommand(pi: ExtensionAPI, options: ImageGenComma
   let catalog: CatalogIds | undefined
   const refresh = options.refreshModels
   if (refresh) {
-    options = { ...options, refreshModels: async ctx => {
-      const snapshot = await refresh(ctx)
+    options = { ...options, refreshModels: async (ctx, localOnly) => {
+      const snapshot = await refresh(ctx, localOnly)
       if (snapshot) catalog = {
         image_gen: snapshot.images.map(model => model.id),
         video_gen: snapshot.videos.models.map(model => model.id),
